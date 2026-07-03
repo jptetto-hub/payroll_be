@@ -429,6 +429,62 @@ export class LedgerService {
     return entry;
   }
 
+  static async createManualAdjustment(params: {
+    employeeId: string;
+    debit: number;
+    credit: number;
+    date: string;
+    reason: string;
+    currentRole: Role;
+    actingUserId?: string | null;
+  }) {
+    const employee = await LedgerRepository.findEmployee(params.employeeId);
+
+    if (!employee) {
+      throw new Error("Employee not found");
+    }
+
+    ensureEmployeeAccess(employee.role, params.currentRole);
+
+    const date = new Date(`${params.date}T00:00:00.000Z`);
+
+    if (Number.isNaN(date.getTime())) {
+      throw new Error("Invalid date format. Use YYYY-MM-DD");
+    }
+
+    const debit = roundMoney(Number(params.debit ?? 0));
+    const credit = roundMoney(Number(params.credit ?? 0));
+
+    if (debit <= 0 && credit <= 0) {
+      throw new Error("Either debit or credit must be greater than 0");
+    }
+
+    if (debit > 0 && credit > 0) {
+      throw new Error("Use either debit or credit, not both");
+    }
+
+    const lastBalance = await LedgerRepository.getLastBalance(params.employeeId);
+    const balance = roundMoney(lastBalance + credit - debit);
+    const entry = await LedgerRepository.create({
+      employeeId: params.employeeId,
+      type: LedgerType.ADJUSTMENT,
+      referenceId: null as any,
+      debit,
+      credit,
+      balance,
+      date,
+      isSystemGenerated: false,
+      createdByUserId: params.actingUserId ?? null,
+      approvedByUserId: params.actingUserId ?? null,
+      approvedAt: new Date(),
+      adjustmentReason: params.reason,
+    });
+
+    this.invalidateReadCaches();
+
+    return entry;
+  }
+
   static async createAdjustmentLedgerTx(
     tx: any,
     params: {

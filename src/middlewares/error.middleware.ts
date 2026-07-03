@@ -36,6 +36,7 @@ export const errorHandler = async (
 
   AuditLogService.log({
     userId: req.user?.id,
+    appUserId: req.user?.appUserId ?? undefined,
     action:
       error instanceof ZodError
         ? ("VALIDATION_FAILED" as any)

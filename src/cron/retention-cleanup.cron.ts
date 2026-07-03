@@ -1,4 +1,3 @@
-import cron from "node-cron";
 import { logger } from "../config/logger";
 import { getConfiguredTimezone } from "../config/timezone";
 import { MaintenanceService } from "../modules/maintenance/maintenance.service";
@@ -9,6 +8,7 @@ const RETENTION_CLEANUP_CRON_EXPRESSION =
   process.env.RETENTION_CLEANUP_CRON_EXPRESSION || "30 2 * * *";
 
 export const startRetentionCleanupCron = async () => {
+  const { default: cron } = await import("node-cron");
   const timezone = getConfiguredTimezone(
     process.env.RETENTION_CLEANUP_TIMEZONE ||
       process.env.PAYROLL_CRON_TIMEZONE ||

@@ -5,6 +5,7 @@ import { normalizeAuditIpAddress } from "../../shared/audit/audit-ip.util";
 export class AuditLogRepository {
   static async create(data: {
     userId?: string;
+    appUserId?: string;
     employeeId?: string;
     action: AuditAction;
     module: string;
@@ -20,6 +21,7 @@ export class AuditLogRepository {
     sessionId?: string;
   }, options: { skipRelationValidation?: boolean } = {}) {
     let userId = data.userId;
+    let appUserId = data.appUserId;
     let employeeId = data.employeeId;
 
     if (userId && !options.skipRelationValidation) {
@@ -30,6 +32,17 @@ export class AuditLogRepository {
 
       if (!userExists) {
         userId = undefined;
+      }
+    }
+
+    if (appUserId && !options.skipRelationValidation) {
+      const appUserExists = await prisma.appUser.findUnique({
+        where: { id: appUserId },
+        select: { id: true },
+      });
+
+      if (!appUserExists) {
+        appUserId = undefined;
       }
     }
 
@@ -49,6 +62,7 @@ export class AuditLogRepository {
       action: data.action,
       module: data.module,
       ...(userId && { userId }),
+      ...(appUserId && { appUserId }),
       ...(employeeId && { employeeId }),
       ...(data.entityId !== undefined && { entityId: data.entityId }),
       ...(data.oldData !== undefined && { oldData: data.oldData }),
@@ -71,6 +85,7 @@ export class AuditLogRepository {
     take: number;
     cursor?: string;
     userId?: string;
+    appUserId?: string;
     employeeId?: string;
     module?: string;
     action?: AuditAction;
@@ -81,6 +96,7 @@ export class AuditLogRepository {
   }) {
     const where: any = {
       ...(params.userId && { userId: params.userId }),
+      ...(params.appUserId && { appUserId: params.appUserId }),
       ...(params.employeeId && { employeeId: params.employeeId }),
       ...(params.module && { module: params.module }),
       ...(params.action && { action: params.action }),
@@ -99,6 +115,21 @@ export class AuditLogRepository {
           { ipAddress: { contains: params.search, mode: "insensitive" } },
           { deviceInfo: { contains: params.search, mode: "insensitive" } },
           { requestId: { contains: params.search, mode: "insensitive" } },
+          {
+            appUser: {
+              name: { contains: params.search, mode: "insensitive" },
+            },
+          },
+          {
+            appUser: {
+              phone: { contains: params.search, mode: "insensitive" },
+            },
+          },
+          {
+            appUser: {
+              email: { contains: params.search, mode: "insensitive" },
+            },
+          },
           { user: { name: { contains: params.search, mode: "insensitive" } } },
           {
             user: {
@@ -132,6 +163,7 @@ export class AuditLogRepository {
         select: {
           id: true,
           userId: true,
+          appUserId: true,
           employeeId: true,
           action: true,
           module: true,
@@ -149,6 +181,15 @@ export class AuditLogRepository {
               name: true,
             },
           },
+          appUser: {
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              email: true,
+              legacyRole: true,
+            },
+          },
           employee: {
             select: {
               id: true,
@@ -164,6 +205,7 @@ export class AuditLogRepository {
     take: number;
     cursor?: string;
     userId?: string;
+    appUserId?: string;
     employeeId?: string;
     module?: string;
     action?: AuditAction;
@@ -174,6 +216,7 @@ export class AuditLogRepository {
   }) {
     const where: any = {
       ...(params.userId && { userId: params.userId }),
+      ...(params.appUserId && { appUserId: params.appUserId }),
       ...(params.employeeId && { employeeId: params.employeeId }),
       ...(params.module && { module: params.module }),
       ...(params.action && { action: params.action }),
@@ -209,6 +252,7 @@ export class AuditLogRepository {
       select: {
         id: true,
         userId: true,
+        appUserId: true,
         employeeId: true,
         action: true,
         module: true,
@@ -237,6 +281,15 @@ export class AuditLogRepository {
             name: true,
             phone: true,
             role: true,
+          },
+        },
+        appUser: {
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+            email: true,
+            legacyRole: true,
           },
         },
         employee: {
@@ -271,6 +324,7 @@ export class AuditLogRepository {
 
   static export(params: {
     userId?: string;
+    appUserId?: string;
     employeeId?: string;
     module?: string;
     action?: AuditAction;

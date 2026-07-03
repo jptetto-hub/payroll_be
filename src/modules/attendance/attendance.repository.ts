@@ -1,5 +1,10 @@
 import { prisma, readPrisma } from "../../config/prisma";
-import { AttendanceStatus, PayrollStatus, Prisma } from "@prisma/client";
+import {
+  AttendanceStatus,
+  AttendanceWorkflowStatus,
+  PayrollStatus,
+  Prisma,
+} from "@prisma/client";
 
 const stripUndefined = (data: Record<string, any>): Record<string, any> =>
   Object.fromEntries(
@@ -165,6 +170,10 @@ export class AttendanceRepository {
     otOverrideReason?: string | null;
     otBreakdown?: any;
     lateMinutes?: number;
+    createdByUserId?: string | null;
+    updatedByUserId?: string | null;
+    approvedByUserId?: string | null;
+    approvedAt?: Date | null;
   }) {
     return prisma.attendance.create({
       data,
@@ -185,6 +194,10 @@ export class AttendanceRepository {
       otOverrideReason?: string | null;
       otBreakdown?: any;
       lateMinutes?: number;
+      createdByUserId?: string | null;
+      updatedByUserId?: string | null;
+      approvedByUserId?: string | null;
+      approvedAt?: Date | null;
     }[],
   ) {
     return prisma.attendance.createManyAndReturn({
@@ -272,6 +285,17 @@ export class AttendanceRepository {
         otOverrideReason: true,
         lateMinutes: true,
         lockedByPayrollId: true,
+        workflowStatus: true,
+        version: true,
+        createdByUserId: true,
+        updatedByUserId: true,
+        approvedByUserId: true,
+        approvedAt: true,
+        rejectedByUserId: true,
+        rejectedAt: true,
+        rejectionReason: true,
+        lockedByUserId: true,
+        lockedAt: true,
         createdAt: true,
         updatedAt: true,
         employee: {
@@ -329,6 +353,17 @@ export class AttendanceRepository {
           otOverrideReason: true,
           lateMinutes: true,
           lockedByPayrollId: true,
+          workflowStatus: true,
+          version: true,
+          createdByUserId: true,
+          updatedByUserId: true,
+          approvedByUserId: true,
+          approvedAt: true,
+          rejectedByUserId: true,
+          rejectedAt: true,
+          rejectionReason: true,
+          lockedByUserId: true,
+          lockedAt: true,
           createdAt: true,
           updatedAt: true,
           employee: {
@@ -461,6 +496,55 @@ export class AttendanceRepository {
     });
   }
 
+  static async updateWithVersion(params: {
+    id: string;
+    expectedVersion?: number;
+    data: { status?: AttendanceStatus } & Record<string, any>;
+  }) {
+    if (!params.expectedVersion) {
+      return prisma.attendance.update({
+        where: { id: params.id },
+        data: {
+          ...params.data,
+          version: { increment: 1 },
+        },
+      });
+    }
+
+    const result = await prisma.attendance.updateMany({
+      where: {
+        id: params.id,
+        version: params.expectedVersion,
+      },
+      data: {
+        ...params.data,
+        version: { increment: 1 },
+      },
+    });
+
+    if (result.count !== 1) {
+      return null;
+    }
+
+    return this.findById(params.id);
+  }
+
+  static async updateWorkflow(params: {
+    id: string;
+    expectedVersion?: number;
+    workflowStatus: AttendanceWorkflowStatus;
+    data?: Record<string, any>;
+  }) {
+    return this.updateWithVersion({
+      id: params.id,
+      expectedVersion: params.expectedVersion,
+      data: {
+        workflowStatus: params.workflowStatus,
+        ...(params.data ?? {}),
+      },
+    });
+  }
+
   static delete(id: string) {
     return prisma.attendance.delete({
       where: { id },
@@ -480,6 +564,8 @@ export class AttendanceRepository {
       otOverrideReason?: string | null;
       otBreakdown?: any;
       lateMinutes?: number;
+      version?: number;
+      updatedByUserId?: string | null;
     }[],
   ) {
     if (records.length === 0) {
@@ -498,7 +584,9 @@ export class AttendanceRepository {
         ${record.otManualOverride ?? false}::boolean,
         ${record.otOverrideReason ?? null}::text,
         ${JSON.stringify(record.otBreakdown ?? null)}::jsonb,
-        ${record.lateMinutes ?? 0}::integer
+        ${record.lateMinutes ?? 0}::integer,
+        ${record.version ?? null}::integer,
+        ${record.updatedByUserId ?? null}::text
       )`,
     );
 
@@ -515,6 +603,8 @@ export class AttendanceRepository {
         "otOverrideReason" = incoming."otOverrideReason",
         "otBreakdown" = incoming."otBreakdown",
         "lateMinutes" = incoming."lateMinutes",
+        "updatedByUserId" = incoming."updatedByUserId",
+        "version" = attendance."version" + 1,
         "updatedAt" = CURRENT_TIMESTAMP
       FROM (
         VALUES ${Prisma.join(rows)}
@@ -529,9 +619,12 @@ export class AttendanceRepository {
         "otManualOverride",
         "otOverrideReason",
         "otBreakdown",
-        "lateMinutes"
+        "lateMinutes",
+        "version",
+        "updatedByUserId"
       )
       WHERE attendance.id = incoming.id
+        AND (incoming.version IS NULL OR attendance.version = incoming.version)
       RETURNING attendance.*
     `;
   }

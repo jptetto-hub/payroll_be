@@ -4,6 +4,7 @@ import { SalaryHistoryController } from "./salary-history.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
 import { allowRoles } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate.middleware";
+import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 import {
   createSalaryHistorySchema,
   resolveSalarySchema,
@@ -17,6 +18,7 @@ router.use(authMiddleware);
 router.post(
   "/",
   allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("salary.create"),
   validate(createSalaryHistorySchema),
   SalaryHistoryController.create,
 );
@@ -43,6 +45,7 @@ router.get(
 router.patch(
   "/:id",
   allowRoles(Role.SUPER_ADMIN),
+  requireActionPermission("salary.edit"),
   validate(updateSalaryHistorySchema),
   SalaryHistoryController.update,
 );
@@ -50,6 +53,7 @@ router.patch(
 router.delete(
   "/:id",
   allowRoles(Role.SUPER_ADMIN),
+  requireActionPermission("salary.delete"),
   SalaryHistoryController.delete,
 );
 

@@ -6,6 +6,8 @@ import { AuthSessionService } from "../modules/auth/auth-session.service";
 
 type AuthTokenPayload = JwtPayload & {
   id: string;
+  employeeId?: string | null;
+  appUserId?: string | null;
   phone: string;
   email?: string | null;
   role: Role;
@@ -34,8 +36,18 @@ export const authMiddleware = async (
       throw new Error("Unauthorized: session expired due to inactivity");
     }
 
+    const employeeId = decoded.employeeId ?? decoded.id;
+    const appUserId =
+      decoded.appUserId ??
+      (
+        await AuthSessionService.findAppUserForLegacyEmployee(employeeId)
+      )?.id ??
+      null;
+
     req.user = {
       id: decoded.id,
+      employeeId,
+      appUserId,
       phone: decoded.phone,
       email: decoded.email ?? null,
       role: decoded.role,

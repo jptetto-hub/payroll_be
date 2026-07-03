@@ -15,6 +15,16 @@ type RangeQuery = {
   to: string;
 };
 
+const actingUserId = (req: Request) => req.user.appUserId ?? req.user.id;
+
+const auditActor = (req: Request) => ({
+  userId: req.user.id,
+  appUserId: req.user.appUserId ?? undefined,
+  employeeId: req.user.employeeId,
+  ipAddress: req.ip,
+  skipRelationValidation: true,
+});
+
 export class AttendanceController {
   static async list(req: Request, res: Response, next: NextFunction) {
     try {
@@ -36,14 +46,13 @@ export class AttendanceController {
       const result = await AttendanceService.createAttendance(
         req.body,
         req.user.role,
+        actingUserId(req),
       );
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "CREATE",
         module: "ATTENDANCE",
         newData: result,
-        ipAddress: req.ip,
-        skipRelationValidation: true,
       });
       res.status(201).json({
         success: true,
@@ -60,9 +69,10 @@ export class AttendanceController {
       const result = await AttendanceService.bulkAttendance(
         req.body.records,
         req.user.role,
+        actingUserId(req),
       );
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "CREATE",
         module: "ATTENDANCE_BULK",
         newData: {
@@ -70,8 +80,6 @@ export class AttendanceController {
           skippedCount: result.skippedCount,
           conflicts: result.conflicts,
         },
-        ipAddress: req.ip,
-        skipRelationValidation: true,
       });
       res.status(201).json({
         success: true,
@@ -145,17 +153,16 @@ export class AttendanceController {
         req.params.id,
         req.body,
         req.user.role,
+        actingUserId(req),
       );
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "UPDATE",
         module: "ATTENDANCE",
         newData: {
           attendance: result,
           reason: req.body.reason,
         },
-        ipAddress: req.ip,
-        skipRelationValidation: true,
       });
       res.json({
         success: true,
@@ -178,14 +185,12 @@ export class AttendanceController {
         req.user.role,
       );
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "DELETE",
         module: "ATTENDANCE",
         newData: {
           deletedRecord: result,
         },
-        ipAddress: req.ip,
-        skipRelationValidation: true,
       });
       res.json({
         success: true,
@@ -202,9 +207,10 @@ export class AttendanceController {
       const result = await AttendanceService.bulkUpdateAttendance(
         req.body.records,
         req.user.role,
+        actingUserId(req),
       );
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "UPDATE",
         module: "ATTENDANCE_BULK",
         newData: {
@@ -213,8 +219,6 @@ export class AttendanceController {
             (record: { attendanceId: string }) => record.attendanceId,
           ),
         },
-        ipAddress: req.ip,
-        skipRelationValidation: true,
       });
       res.json({
         success: true,
@@ -234,7 +238,7 @@ export class AttendanceController {
         req.body.reason,
       );
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "DELETE",
         module: "ATTENDANCE_BULK",
         newData: {
@@ -242,12 +246,134 @@ export class AttendanceController {
           attendanceIds: req.body.attendanceIds,
           reason: req.body.reason,
         },
-        ipAddress: req.ip,
-        skipRelationValidation: true,
       });
       res.json({
         success: true,
         message: "Bulk attendance deleted successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async approve(
+    req: Request<AttendanceParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await AttendanceService.approveAttendance(
+        req.params.id,
+        req.body,
+        req.user.role,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "APPROVE",
+        module: "ATTENDANCE",
+        entityId: result.id,
+        newData: { attendance: result, reason: req.body.reason },
+      });
+
+      res.json({
+        success: true,
+        message: "Attendance approved successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async reject(
+    req: Request<AttendanceParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await AttendanceService.rejectAttendance(
+        req.params.id,
+        req.body,
+        req.user.role,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "REJECT",
+        module: "ATTENDANCE",
+        entityId: result.id,
+        newData: { attendance: result, reason: req.body.reason },
+      });
+
+      res.json({
+        success: true,
+        message: "Attendance rejected successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async lock(
+    req: Request<AttendanceParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await AttendanceService.lockAttendance(
+        req.params.id,
+        req.body,
+        req.user.role,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "UPDATE",
+        module: "ATTENDANCE_LOCK",
+        entityId: result.id,
+        newData: { attendance: result, reason: req.body.reason },
+      });
+
+      res.json({
+        success: true,
+        message: "Attendance locked successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async reopen(
+    req: Request<AttendanceParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await AttendanceService.reopenAttendance(
+        req.params.id,
+        req.body,
+        req.user.role,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "UPDATE",
+        module: "ATTENDANCE_REOPEN",
+        entityId: result.id,
+        newData: { attendance: result, reason: req.body.reason },
+      });
+
+      res.json({
+        success: true,
+        message: "Attendance reopened successfully",
         data: result,
       });
     } catch (error) {

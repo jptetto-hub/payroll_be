@@ -76,6 +76,7 @@ export class PayrollController {
             periodEnd: req.body.periodEnd,
             currentUserRole: req.user.role,
             userId: req.user.id,
+            appUserId: req.user.appUserId ?? undefined,
             ipAddress: req.ip,
           },
           {
@@ -176,6 +177,7 @@ export class PayrollController {
         req.user.role,
         req.body.reason,
         req.user.id,
+        req.user.appUserId ?? undefined,
         req.ip,
       );
 
@@ -204,9 +206,11 @@ export class PayrollController {
         req.user.role,
         req.body.reason,
         req.user.id,
+        req.user.appUserId ?? undefined,
       );
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "PAYROLL_RECALCULATE",
         module: "PAYROLL",
         newData: {
@@ -219,6 +223,111 @@ export class PayrollController {
       res.json({
         success: true,
         message: "Payroll recalculated successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async approve(
+    req: Request<PayrollParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await PayrollService.approvePayroll(
+        req.params.id,
+        req.user.role,
+        req.user.appUserId ?? req.user.id,
+      );
+
+      await AuditLogService.log({
+        userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
+        action: "APPROVE",
+        module: "PAYROLL",
+        entityId: result.id,
+        newData: { payrollId: result.id, status: result.status },
+        ipAddress: req.ip,
+        skipRelationValidation: true,
+      });
+
+      res.json({
+        success: true,
+        message: "Payroll approved successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async markPaid(
+    req: Request<PayrollParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await PayrollService.markPayrollPaid(
+        req.params.id,
+        req.user.role,
+        req.user.appUserId ?? req.user.id,
+      );
+
+      await AuditLogService.log({
+        userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
+        action: "UPDATE",
+        module: "PAYROLL_PAYMENT",
+        entityId: result.id,
+        newData: { payrollId: result.id, status: result.status },
+        ipAddress: req.ip,
+        skipRelationValidation: true,
+      });
+
+      res.json({
+        success: true,
+        message: "Payroll marked paid successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async reverse(
+    req: Request<PayrollParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await PayrollService.reversePayroll(
+        req.params.id,
+        req.user.role,
+        req.body.reason,
+        req.user.appUserId ?? req.user.id,
+      );
+
+      await AuditLogService.log({
+        userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
+        action: "UPDATE",
+        module: "PAYROLL_REVERSE",
+        entityId: result.payroll.id,
+        newData: {
+          payrollId: result.payroll.id,
+          status: result.payroll.status,
+          reason: req.body.reason,
+          reversalLedger: result.reversalLedger,
+        },
+        ipAddress: req.ip,
+        skipRelationValidation: true,
+      });
+
+      res.json({
+        success: true,
+        message: "Payroll reversed successfully",
         data: result,
       });
     } catch (error) {

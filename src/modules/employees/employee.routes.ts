@@ -11,6 +11,7 @@ import {
   updateStatusSchema,
 } from "./employee.validator";
 import { requireFeaturePermission } from "../../middlewares/feature-permission.middleware";
+import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 
 const router = Router();
 
@@ -20,6 +21,7 @@ router.post(
   "/",
   allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireFeaturePermission("EMPLOYEES"),
+  requireActionPermission("employee.create"),
   validate(createEmployeeSchema),
   EmployeeController.create,
 );
@@ -47,6 +49,7 @@ router.patch(
   "/:id",
   allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireFeaturePermission("EMPLOYEES"),
+  requireActionPermission("employee.edit"),
   validate(updateEmployeeSchema),
   EmployeeController.update,
 );
@@ -55,6 +58,7 @@ router.patch(
   "/:id/status",
   allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireFeaturePermission("EMPLOYEES"),
+  requireActionPermission("employee.deactivate"),
   validate(updateStatusSchema),
   EmployeeController.updateStatus,
 );
@@ -62,6 +66,7 @@ router.patch(
 router.patch(
   "/:id/role",
   allowRoles(Role.SUPER_ADMIN),
+  requireActionPermission("role.manage"),
   validate(updateRoleSchema),
   EmployeeController.updateRole,
 );

@@ -1,5 +1,6 @@
 import { prisma, readPrisma } from "../../config/prisma";
 import {
+  ApprovalStatus,
   AdvanceSettlementStatus,
   CarryForwardStatus,
   Prisma,
@@ -55,6 +56,11 @@ export class AdvanceRepository {
     remainingAmount: number;
     isSettled: boolean;
     note?: string;
+    createdByUserId?: string | null;
+    updatedByUserId?: string | null;
+    approvedByUserId?: string | null;
+    approvedAt?: Date | null;
+    approvalStatus?: ApprovalStatus;
   }) {
     return prisma.advancePayment.create({
       data,
@@ -136,6 +142,14 @@ export class AdvanceRepository {
           isSettled: true,
           note: true,
           lockedByPayrollId: true,
+          approvalStatus: true,
+          createdByUserId: true,
+          updatedByUserId: true,
+          approvedByUserId: true,
+          approvedAt: true,
+          rejectedByUserId: true,
+          rejectedAt: true,
+          rejectionReason: true,
           createdAt: true,
           employee: {
             select: {
@@ -251,6 +265,8 @@ export class AdvanceRepository {
       cycleStartDate?: Date;
       cycleEndDate?: Date;
       note?: string;
+      updatedByUserId?: string | null;
+      approvalStatus?: ApprovalStatus;
     },
   ) {
     return prisma.advancePayment.update({
@@ -501,6 +517,11 @@ export class AdvanceRepository {
     amount: number;
     note?: string;
     createdById?: string;
+    createdByUserId?: string | null;
+    updatedByUserId?: string | null;
+    approvedByUserId?: string | null;
+    approvedAt?: Date | null;
+    approvalStatus?: ApprovalStatus;
   }) {
     return prisma.advanceManualDeduction.upsert({
       where: {
@@ -514,6 +535,38 @@ export class AdvanceRepository {
       update: {
         amount: data.amount,
         note: data.note,
+        updatedByUserId: data.updatedByUserId,
+        approvedByUserId: data.approvedByUserId,
+        approvedAt: data.approvedAt,
+        approvalStatus: data.approvalStatus,
+      },
+    });
+  }
+
+  static updateApproval(
+    id: string,
+    data: {
+      approvalStatus: ApprovalStatus;
+      approvedByUserId?: string | null;
+      approvedAt?: Date | null;
+      rejectedByUserId?: string | null;
+      rejectedAt?: Date | null;
+      rejectionReason?: string | null;
+      updatedByUserId?: string | null;
+    },
+  ) {
+    return prisma.advancePayment.update({
+      where: { id },
+      data,
+      include: {
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            name: true,
+            role: true,
+          },
+        },
       },
     });
   }

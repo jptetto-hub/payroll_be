@@ -56,6 +56,7 @@ export class AuditLogController {
 
       const header = [
         "Timestamp",
+        "App User",
         "User",
         "Employee",
         "Module",
@@ -74,6 +75,9 @@ export class AuditLogController {
 
       const rows = logs.map((log: any) => [
         log.createdAt?.toISOString?.() ?? log.createdAt,
+        log.appUser
+          ? `${log.appUser.name} (${log.appUser.phone})`
+          : log.appUserId ?? "",
         log.user
           ? `${log.user.employeeCode} - ${log.user.name}`
           : log.userId ?? "",

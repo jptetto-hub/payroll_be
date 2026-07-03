@@ -13,6 +13,7 @@ export class AuthController {
       const result = await AuthService.login(phone, password);
       await AuditLogService.log({
         userId: result.employee.id,
+        appUserId: result.appUser.id,
         employeeId: result.employee.id,
         action: "LOGIN",
         module: "AUTH",
@@ -21,6 +22,7 @@ export class AuthController {
         status: "SUCCESS",
         newData: {
           employeeId: result.employee.id,
+          appUserId: result.appUser.id,
           phone: result.employee.phone,
           role: result.employee.role,
         },
@@ -61,6 +63,7 @@ export class AuthController {
       try {
         await AuditLogService.log({
           userId: req.user.id,
+          appUserId: req.user.appUserId ?? undefined,
           employeeId: req.user.id,
           action: "LOGOUT" as any,
           module: "AUTH",

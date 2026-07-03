@@ -13,6 +13,7 @@ type SinglePayrollGenerationJob = {
   periodEnd: string;
   currentUserRole: Role;
   userId: string;
+  appUserId?: string;
   ipAddress?: string;
 };
 
@@ -33,6 +34,7 @@ export class SinglePayrollGenerationProcessor {
         data.currentUserRole,
         {
           userId: data.userId,
+          appUserId: data.appUserId,
           ipAddress: data.ipAddress,
         },
       );

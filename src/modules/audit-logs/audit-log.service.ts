@@ -15,6 +15,7 @@ import { sanitizeAuditData } from "../../shared/audit/sanitize-audit-data.util";
 export class AuditLogService {
   static async create(data: {
     userId?: string | undefined;
+    appUserId?: string | undefined;
     employeeId?: string | undefined;
     action: AuditAction;
     module: string;
@@ -35,6 +36,7 @@ export class AuditLogService {
 
   static async log(data: {
     userId?: string | undefined;
+    appUserId?: string | undefined;
     employeeId?: string | undefined;
     action: AuditAction;
     module: string;
@@ -53,6 +55,7 @@ export class AuditLogService {
     const context = getCurrentAuditMeta();
     const payload: {
       userId?: string;
+      appUserId?: string;
       employeeId?: string;
       action: AuditAction;
       module: string;
@@ -74,6 +77,10 @@ export class AuditLogService {
 
     if (data.userId !== undefined) {
       payload.userId = data.userId;
+    }
+
+    if (data.appUserId !== undefined) {
+      payload.appUserId = data.appUserId;
     }
 
     if (data.employeeId !== undefined) {
@@ -134,6 +141,7 @@ export class AuditLogService {
       take: limit + 1,
       ...(cursor && { cursor }),
       userId: query.userId,
+      appUserId: query.appUserId,
       employeeId: query.employeeId,
       module: query.module,
       action: query.action,
@@ -156,6 +164,7 @@ export class AuditLogService {
       take: limit + 1,
       ...(cursor && { cursor }),
       userId: query.userId,
+      appUserId: query.appUserId,
       employeeId: query.employeeId,
       module: query.module,
       action: query.action,
@@ -182,6 +191,7 @@ export class AuditLogService {
   static async export(query: any) {
     return AuditLogRepository.export({
       userId: query.userId,
+      appUserId: query.appUserId,
       employeeId: query.employeeId,
       module: query.module,
       action: query.action,

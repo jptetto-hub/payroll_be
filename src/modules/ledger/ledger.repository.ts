@@ -101,6 +101,11 @@ export class LedgerRepository {
     balance: number;
     date: Date;
     createdAt?: Date;
+    isSystemGenerated?: boolean;
+    createdByUserId?: string | null;
+    approvedByUserId?: string | null;
+    approvedAt?: Date | null;
+    adjustmentReason?: string | null;
   }) {
     return prisma.ledgerEntry.create({
       data,

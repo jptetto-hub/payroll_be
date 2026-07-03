@@ -4,6 +4,7 @@ import { buildPaginationMeta } from "../../shared/utils/pagination.util";
 
 type ReportParams = {
   employeeWhere: Prisma.EmployeeWhereInput;
+  actorWhere?: Record<string, string | undefined>;
   fromDate?: Date | undefined;
   toDate?: Date | undefined;
   page: number;
@@ -17,6 +18,16 @@ function paginationArgs(params: ReportParams) {
   return params.paginate === false
     ? {}
     : { skip: params.skip, take: params.take };
+}
+
+function definedActorWhere(params: ReportParams, fields: string[]) {
+  const actorWhere = params.actorWhere ?? {};
+
+  return Object.fromEntries(
+    fields
+      .filter((field) => actorWhere[field])
+      .map((field) => [field, actorWhere[field]]),
+  );
 }
 
 function dateRange(fromDate?: Date, toDate?: Date) {
@@ -553,6 +564,14 @@ export class ReportsRepository {
     const where = {
       employee: params.employeeWhere,
       ...payrollDateWhere(params),
+      ...definedActorWhere(params, [
+        "generatedByUserId",
+        "approvedByUserId",
+        "paidByUserId",
+        "cancelledByUserId",
+        "reversedByUserId",
+        "recalculatedByUserId",
+      ]),
     };
 
     const [total, data] = await Promise.all([
@@ -577,6 +596,16 @@ export class ReportsRepository {
       "date",
       params.fromDate,
       params.toDate,
+    );
+    Object.assign(
+      where,
+      definedActorWhere(params, [
+        "createdByUserId",
+        "updatedByUserId",
+        "approvedByUserId",
+        "rejectedByUserId",
+        "lockedByUserId",
+      ]),
     );
 
     const [total, present, absent, halfDay, otAggregate, data] =
@@ -626,6 +655,15 @@ export class ReportsRepository {
       "date",
       params.fromDate,
       params.toDate,
+    );
+    Object.assign(
+      where,
+      definedActorWhere(params, [
+        "createdByUserId",
+        "updatedByUserId",
+        "approvedByUserId",
+        "rejectedByUserId",
+      ]),
     );
 
     const [total, settledCount, aggregate, data] = await Promise.all([
@@ -691,6 +729,14 @@ export class ReportsRepository {
     const where = {
       employee: params.employeeWhere,
       ...payrollDateWhere(params),
+      ...definedActorWhere(params, [
+        "generatedByUserId",
+        "approvedByUserId",
+        "paidByUserId",
+        "cancelledByUserId",
+        "reversedByUserId",
+        "recalculatedByUserId",
+      ]),
     };
 
     const [total, employees, aggregate, data] = await Promise.all([

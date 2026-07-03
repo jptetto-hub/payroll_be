@@ -1,3 +1,4 @@
+import { Role } from "@prisma/client";
 import { ReportsRepository } from "./reports.repository";
 import { generateCSV } from "../../utils/export/csv";
 import { generateExcelBuffer } from "../../utils/export/excel";
@@ -18,10 +19,21 @@ const MAX_REPORT_RANGE_DAYS = Number(process.env.REPORT_MAX_RANGE_DAYS || 31);
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
 const normalizeReportQuery = (query: any, authUser: any, paginate = true) => {
-  const { employeeWhere } = resolveEmployeeScope({
+  const { employeeWhere: scopedEmployeeWhere } = resolveEmployeeScope({
     authUser,
     employeeId: query.employeeId as string | undefined,
   });
+  const role = query.role ? String(query.role) : undefined;
+
+  if (role && !Object.values(Role).includes(role as Role)) {
+    throw new AppError("Invalid employee role filter", 400);
+  }
+
+  const employeeWhere = role
+    ? {
+        AND: [scopedEmployeeWhere, { role: role as Role }],
+      }
+    : scopedEmployeeWhere;
 
   let pagination;
 
@@ -63,6 +75,36 @@ const normalizeReportQuery = (query: any, authUser: any, paginate = true) => {
 
   return {
     employeeWhere,
+    actorWhere: {
+      createdByUserId: query.createdByUserId
+        ? String(query.createdByUserId)
+        : undefined,
+      updatedByUserId: query.updatedByUserId
+        ? String(query.updatedByUserId)
+        : undefined,
+      approvedByUserId: query.approvedByUserId
+        ? String(query.approvedByUserId)
+        : undefined,
+      rejectedByUserId: query.rejectedByUserId
+        ? String(query.rejectedByUserId)
+        : undefined,
+      lockedByUserId: query.lockedByUserId
+        ? String(query.lockedByUserId)
+        : undefined,
+      generatedByUserId: query.generatedByUserId
+        ? String(query.generatedByUserId)
+        : undefined,
+      paidByUserId: query.paidByUserId ? String(query.paidByUserId) : undefined,
+      cancelledByUserId: query.cancelledByUserId
+        ? String(query.cancelledByUserId)
+        : undefined,
+      reversedByUserId: query.reversedByUserId
+        ? String(query.reversedByUserId)
+        : undefined,
+      recalculatedByUserId: query.recalculatedByUserId
+        ? String(query.recalculatedByUserId)
+        : undefined,
+    },
     fromDate,
     toDate,
     page: pagination.page,

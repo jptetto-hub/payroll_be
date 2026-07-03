@@ -1,4 +1,3 @@
-import cron from "node-cron";
 import { logger } from "../config/logger";
 import { CloudBackupService } from "../modules/maintenance/cloud-backup.service";
 import { getConfiguredTimezone } from "../config/timezone";
@@ -87,6 +86,8 @@ const runStartupCatchUpBackup = async (timezone: string) => {
 };
 
 export const startCloudBackupCron = async () => {
+  const { default: cron } = await import("node-cron");
+
   if (process.env.R2_AUTO_BACKUP_ENABLED !== "true") {
     logger.info("Cloudflare R2 automatic backup cron is disabled");
     return;

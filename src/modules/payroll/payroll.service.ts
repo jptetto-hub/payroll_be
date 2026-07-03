@@ -154,8 +154,13 @@ const settleAdvancesForPayroll = async (
     const restoreBeforeSettlement = Boolean(advance.__restoreBeforeSettlement);
     const previousSettledAmount = Number(advance.__previousSettledAmount ?? 0);
 
-    const updatedAdvance = await tx.advancePayment.update({
-      where: { id: advance.id },
+    const updateResult = await tx.advancePayment.updateMany({
+      where: {
+        id: advance.id,
+        remainingAmount: advance.remainingAmount,
+        settledAmount: advance.settledAmount ?? 0,
+        lockedByPayrollId: advance.lockedByPayrollId ?? null,
+      },
       data: {
         settledAmount: restoreBeforeSettlement
           ? roundMoney(previousSettledAmount + settledAmount)
@@ -173,6 +178,17 @@ const settleAdvancesForPayroll = async (
         carryForwardAmount: newRemaining,
         lockedByPayrollId: payrollId,
       },
+    });
+
+    if (updateResult.count !== 1) {
+      throw new AppError(
+        "Advance balance changed while generating payroll. Refresh the payroll preview and generate again.",
+        409,
+      );
+    }
+
+    const updatedAdvance = await tx.advancePayment.findUnique({
+      where: { id: advance.id },
     });
 
     settledAdvances.push(updatedAdvance);
@@ -316,6 +332,7 @@ const getPayrollListCursorPagination = (query: any) => {
 
 type AuditContext = {
   userId?: string | undefined;
+  appUserId?: string | undefined;
   ipAddress?: string | undefined;
 };
 
@@ -469,6 +486,8 @@ export class PayrollService {
 
             isRecalculated: version > 1,
             lockedAt: new Date(),
+            generatedByUserId: auditContext?.appUserId ?? auditContext?.userId,
+            generatedAt: new Date(),
 
             salaryBreakdown: preview.salaryBreakdown,
             attendanceBreakdown: preview.attendanceSummary,
@@ -676,6 +695,7 @@ export class PayrollService {
     if (auditContext?.userId) {
       const auditWrites = [AuditLogService.create({
         userId: auditContext.userId,
+        appUserId: auditContext.appUserId,
         action: AuditAction.PAYROLL_GENERATE,
         module: "PAYROLL",
         oldData: null,
@@ -857,6 +877,7 @@ export class PayrollService {
     currentUserRole: Role,
     reason: string,
     currentUserId?: string,
+    currentAppUserId?: string,
     ipAddress?: string,
   ) {
     if (currentUserRole !== Role.SUPER_ADMIN) {
@@ -981,6 +1002,7 @@ export class PayrollService {
           activePayrollKey: null,
           cancelledAt: new Date(),
           ...(currentUserId && { cancelledById: currentUserId }),
+          ...(currentAppUserId && { cancelledByUserId: currentAppUserId }),
           cancelReason: reason,
         },
       });
@@ -1049,6 +1071,7 @@ export class PayrollService {
     if (currentUserId) {
       await AuditLogService.create({
         userId: currentUserId,
+        appUserId: currentAppUserId,
         action: AuditAction.DELETE,
         module: "PAYROLL_CANCEL",
         oldData: payroll,
@@ -1068,6 +1091,7 @@ export class PayrollService {
       if (result.advancesToReverse.length > 0) {
         await AuditLogService.create({
           userId: currentUserId,
+          appUserId: currentAppUserId,
           action: AuditAction.UPDATE,
           module: "ADVANCE",
           oldData: result.advancesToReverse,
@@ -1104,6 +1128,7 @@ export class PayrollService {
     currentUserRole: Role,
     reason: string,
     currentUserId: string,
+    currentAppUserId?: string,
   ) {
     if (currentUserRole !== Role.SUPER_ADMIN) {
       throw new Error("Only SUPER_ADMIN can recalculate payroll");
@@ -1256,8 +1281,11 @@ export class PayrollService {
 
           isRecalculated: true,
           recalculatedBy: currentUserId,
+          recalculatedByUserId: currentAppUserId ?? currentUserId,
           recalculatedAt: new Date(),
           recalculationReason: reason,
+          generatedByUserId: currentAppUserId ?? currentUserId,
+          generatedAt: new Date(),
 
           replacedPayrollId: oldPayroll.id,
 
@@ -1461,5 +1489,130 @@ export class PayrollService {
       ...recalculation,
       payslip,
     };
+  }
+
+  static async approvePayroll(
+    id: string,
+    currentUserRole: Role,
+    currentAppUserId?: string,
+  ) {
+    if (currentUserRole !== Role.SUPER_ADMIN && currentUserRole !== Role.ADMIN) {
+      throw new AppError("Only ADMIN or SUPER_ADMIN can approve payroll", 403);
+    }
+
+    const payroll = await PayrollRepository.findById(id);
+
+    if (!payroll) {
+      throw new AppError("Payroll not found", 404);
+    }
+
+    if (payroll.status !== PayrollStatus.GENERATED) {
+      throw new AppError("Only GENERATED payroll can be approved", 400);
+    }
+
+    const updated = await prisma.payroll.update({
+      where: { id },
+      data: {
+        status: PayrollStatus.APPROVED,
+        approvedByUserId: currentAppUserId,
+        approvedAt: new Date(),
+      },
+    });
+
+    invalidatePayrollReadCaches(payroll.employeeId);
+
+    return updated;
+  }
+
+  static async markPayrollPaid(
+    id: string,
+    currentUserRole: Role,
+    currentAppUserId?: string,
+  ) {
+    if (currentUserRole !== Role.SUPER_ADMIN && currentUserRole !== Role.ADMIN) {
+      throw new AppError("Only ADMIN or SUPER_ADMIN can mark payroll as paid", 403);
+    }
+
+    const payroll = await PayrollRepository.findById(id);
+
+    if (!payroll) {
+      throw new AppError("Payroll not found", 404);
+    }
+
+    if (
+      payroll.status !== PayrollStatus.APPROVED &&
+      payroll.status !== PayrollStatus.GENERATED
+    ) {
+      throw new AppError("Only GENERATED or APPROVED payroll can be marked paid", 400);
+    }
+
+    const updated = await prisma.payroll.update({
+      where: { id },
+      data: {
+        status: PayrollStatus.PAID,
+        paidByUserId: currentAppUserId,
+        paidAt: new Date(),
+      },
+    });
+
+    invalidatePayrollReadCaches(payroll.employeeId);
+
+    return updated;
+  }
+
+  static async reversePayroll(
+    id: string,
+    currentUserRole: Role,
+    reason: string,
+    currentAppUserId?: string,
+  ) {
+    if (currentUserRole !== Role.SUPER_ADMIN) {
+      throw new AppError("Only SUPER_ADMIN can reverse payroll", 403);
+    }
+
+    if (!reason || reason.trim().length < 5) {
+      throw new AppError("Reverse reason is required", 400);
+    }
+
+    const payroll = await PayrollRepository.findById(id);
+
+    if (!payroll) {
+      throw new AppError("Payroll not found", 404);
+    }
+
+    if (payroll.status !== PayrollStatus.PAID && payroll.status !== PayrollStatus.APPROVED) {
+      throw new AppError("Only APPROVED or PAID payroll can be reversed", 400);
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const updatedPayroll = await tx.payroll.update({
+        where: { id },
+        data: {
+          status: PayrollStatus.REVERSED,
+          activePayrollKey: null,
+          reversedByUserId: currentAppUserId,
+          reversedAt: new Date(),
+          reverseReason: reason,
+        },
+      });
+
+      const reversalLedger = await LedgerService.createPayrollPostingReversalTx(
+        tx,
+        {
+          employeeId: payroll.employeeId,
+          payrollId: payroll.id,
+          date: new Date(),
+        },
+      );
+
+      return {
+        payroll: updatedPayroll,
+        reversalLedger,
+      };
+    });
+
+    invalidatePayrollReadCaches(payroll.employeeId);
+
+    return result;
   }
 }

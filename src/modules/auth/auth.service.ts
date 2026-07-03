@@ -1,8 +1,57 @@
 import bcrypt from "bcryptjs";
 import { prisma } from "../../config/prisma";
 import { AuthSessionService } from "./auth-session.service";
+import { Employee as EmployeeModel } from "@prisma/client";
+
+type LoginEmployee = EmployeeModel;
 
 export class AuthService {
+  private static async ensureAppUserForEmployee(employee: LoginEmployee) {
+    const appUser = await prisma.appUser.upsert({
+      where: { phone: employee.phone },
+      update: {
+        employeeId: employee.id,
+        name: employee.name,
+        email: employee.email,
+        password: employee.password,
+        status: employee.status,
+        legacyRole: employee.role,
+      },
+      create: {
+        employeeId: employee.id,
+        name: employee.name,
+        email: employee.email,
+        phone: employee.phone,
+        password: employee.password,
+        status: employee.status,
+        legacyRole: employee.role,
+      },
+    });
+
+    const roleDefinition = await prisma.roleDefinition.findUnique({
+      where: { code: employee.role },
+      select: { id: true },
+    });
+
+    if (roleDefinition) {
+      await prisma.userRoleAssignment.upsert({
+        where: {
+          userId_roleId: {
+            userId: appUser.id,
+            roleId: roleDefinition.id,
+          },
+        },
+        update: {},
+        create: {
+          userId: appUser.id,
+          roleId: roleDefinition.id,
+        },
+      });
+    }
+
+    return appUser;
+  }
+
   static async login(phone: string, password: string) {
     const employee = await prisma.employee.findUnique({
       where: { phone },
@@ -22,8 +71,12 @@ export class AuthService {
       throw new Error("Invalid phone number or password");
     }
 
+    const appUser = await this.ensureAppUserForEmployee(employee);
+
     const { token } = await AuthSessionService.create({
       id: employee.id,
+      employeeId: employee.id,
+      appUserId: appUser.id,
       phone: employee.phone,
       email: employee.email,
       role: employee.role,
@@ -40,6 +93,15 @@ export class AuthService {
         role: employee.role,
         joiningDate: employee.joiningDate,
         salaryType: employee.salaryType,
+      },
+      appUser: {
+        id: appUser.id,
+        employeeId: appUser.employeeId,
+        name: appUser.name,
+        phone: appUser.phone,
+        email: appUser.email,
+        role: appUser.legacyRole,
+        status: appUser.status,
       },
     };
   }

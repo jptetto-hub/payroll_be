@@ -1,4 +1,9 @@
-import { AttendanceStatus, Role } from "@prisma/client";
+import {
+  AttendanceStatus,
+  AttendanceWorkflowStatus,
+  Prisma,
+  Role,
+} from "@prisma/client";
 import { AttendanceRepository } from "./attendance.repository";
 import {
   buildPaginationMeta,
@@ -246,6 +251,27 @@ const getOrdinalDay = (day: number) => {
   return `${day}${suffix}`;
 };
 
+const staleAttendanceError = () =>
+  new AppError(
+    "This attendance record was updated by another user. Please refresh and try again.",
+    409,
+  );
+
+const duplicateAttendanceError = () =>
+  new AppError(
+    "Attendance already exists for this employee on this date",
+    409,
+  );
+
+const assertWorkflowNotLocked = (attendance: { workflowStatus?: unknown }) => {
+  if (attendance.workflowStatus === AttendanceWorkflowStatus.LOCKED) {
+    throw new AppError(
+      "Attendance is locked. Reopen it before editing.",
+      400,
+    );
+  }
+};
+
 const formatMonth = (date: Date) =>
   date.toLocaleString("en-US", { month: "long", timeZone: "UTC" });
 
@@ -355,6 +381,7 @@ export class AttendanceService {
       status: AttendanceStatus;
     } & AttendanceOtInput,
     currentUserRole: Role,
+    actingUserId?: string | null,
   ) {
     const employee = await AttendanceRepository.findEmployee(data.employeeId);
 
@@ -384,17 +411,32 @@ export class AttendanceService {
     );
 
     if (existing) {
-      throw new Error(
-        "Attendance already exists for this employee on this date",
-      );
+      throw duplicateAttendanceError();
     }
 
-    const attendance = await AttendanceRepository.create({
-      employeeId: data.employeeId,
-      date: attendanceDate,
-      status: data.status,
-      ...(await buildAttendancePayload(attendanceDate, data)),
-    });
+    let attendance;
+
+    try {
+      attendance = await AttendanceRepository.create({
+        employeeId: data.employeeId,
+        date: attendanceDate,
+        status: data.status,
+        createdByUserId: actingUserId ?? null,
+        updatedByUserId: actingUserId ?? null,
+        approvedByUserId: actingUserId ?? null,
+        approvedAt: new Date(),
+        ...(await buildAttendancePayload(attendanceDate, data)),
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002"
+      ) {
+        throw duplicateAttendanceError();
+      }
+
+      throw error;
+    }
 
     invalidateAttendanceCaches();
 
@@ -408,6 +450,7 @@ export class AttendanceService {
       status: AttendanceStatus;
     } & AttendanceOtInput)[],
     currentUserRole: Role,
+    actingUserId?: string | null,
   ) {
     const seen = new Set<string>();
     const normalizedInput: {
@@ -528,6 +571,10 @@ export class AttendanceService {
         employeeId: record.employeeId,
         date: record.attendanceDate,
         status: record.status,
+        createdByUserId: actingUserId ?? null,
+        updatedByUserId: actingUserId ?? null,
+        approvedByUserId: actingUserId ?? null,
+        approvedAt: new Date(),
         ...(await buildAttendancePayload(
           record.attendanceDate,
           record.input,
@@ -535,10 +582,23 @@ export class AttendanceService {
         )),
       })),
     );
-    const results =
-      createPayloads.length > 0
-        ? await AttendanceRepository.createMany(createPayloads)
-        : [];
+    let results: any[] = [];
+
+    try {
+      results =
+        createPayloads.length > 0
+          ? await AttendanceRepository.createMany(createPayloads)
+          : [];
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002"
+      ) {
+        throw duplicateAttendanceError();
+      }
+
+      throw error;
+    }
 
     if (results.length > 0) {
       invalidateAttendanceCaches();
@@ -704,8 +764,9 @@ export class AttendanceService {
 
   static async updateAttendance(
     id: string,
-    data: { status: AttendanceStatus } & AttendanceOtInput,
+    data: { status: AttendanceStatus; version?: number } & AttendanceOtInput,
     currentUserRole: Role,
+    actingUserId?: string | null,
   ) {
     const attendance = await AttendanceRepository.findById(id);
 
@@ -714,6 +775,7 @@ export class AttendanceService {
     }
 
     ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+    assertWorkflowNotLocked(attendance as any);
 
     ensureNotFutureDate(attendance.date);
     ensureDateOnOrAfterJoining({
@@ -743,42 +805,198 @@ export class AttendanceService {
         : Number((attendance as any).otHours ?? 0),
     }, { allowExplicitOtClear: true });
 
-    const updatedAttendance = await AttendanceRepository.update(id, {
-      status: data.status,
-      ...(await buildAttendancePayload(attendance.date, {
-        checkInTime: hasOwn(data, "checkInTime")
-          ? data.checkInTime
-          : (attendance as any).checkInTime,
-        checkOutTime: hasOwn(data, "checkOutTime")
-          ? data.checkOutTime
-          : (attendance as any).checkOutTime,
-        otStartTime: hasOwn(data, "otStartTime")
-          ? data.otStartTime
-          : (attendance as any).otStartTime,
-        otEndTime: hasOwn(data, "otEndTime")
-          ? data.otEndTime
-          : (attendance as any).otEndTime,
-        otEntries: hasOwn(data, "otEntries")
-          ? data.otEntries
-          : ((attendance as any).otBreakdown as any)?.entries,
-        otHours: hasOwn(data, "otHours") && data.otHours !== undefined
-          ? data.otHours
-          : Number((attendance as any).otHours ?? 0),
-        otManualOverride:
-          data.otManualOverride ?? (attendance as any).otManualOverride ?? false,
-        otOverrideReason:
-          hasOwn(data, "otOverrideReason")
-            ? data.otOverrideReason
-            : (attendance as any).otOverrideReason ?? null,
-        lateMinutes: hasOwn(data, "lateMinutes")
-          ? data.lateMinutes
-          : Number((attendance as any).lateMinutes ?? 0),
-      })),
+    const updatedAttendance = await AttendanceRepository.updateWithVersion({
+      id,
+      expectedVersion: data.version,
+      data: {
+        status: data.status,
+        updatedByUserId: actingUserId ?? null,
+        workflowStatus:
+          (attendance as any).workflowStatus === AttendanceWorkflowStatus.LOCKED
+            ? AttendanceWorkflowStatus.LOCKED
+            : AttendanceWorkflowStatus.APPROVED,
+        ...(await buildAttendancePayload(attendance.date, {
+          checkInTime: hasOwn(data, "checkInTime")
+            ? data.checkInTime
+            : (attendance as any).checkInTime,
+          checkOutTime: hasOwn(data, "checkOutTime")
+            ? data.checkOutTime
+            : (attendance as any).checkOutTime,
+          otStartTime: hasOwn(data, "otStartTime")
+            ? data.otStartTime
+            : (attendance as any).otStartTime,
+          otEndTime: hasOwn(data, "otEndTime")
+            ? data.otEndTime
+            : (attendance as any).otEndTime,
+          otEntries: hasOwn(data, "otEntries")
+            ? data.otEntries
+            : ((attendance as any).otBreakdown as any)?.entries,
+          otHours: hasOwn(data, "otHours") && data.otHours !== undefined
+            ? data.otHours
+            : Number((attendance as any).otHours ?? 0),
+          otManualOverride:
+            data.otManualOverride ?? (attendance as any).otManualOverride ?? false,
+          otOverrideReason:
+            hasOwn(data, "otOverrideReason")
+              ? data.otOverrideReason
+              : (attendance as any).otOverrideReason ?? null,
+          lateMinutes: hasOwn(data, "lateMinutes")
+            ? data.lateMinutes
+            : Number((attendance as any).lateMinutes ?? 0),
+        })),
+      },
     });
+
+    if (!updatedAttendance) {
+      throw staleAttendanceError();
+    }
 
     invalidateAttendanceCaches();
 
     return updatedAttendance;
+  }
+
+  static async approveAttendance(
+    id: string,
+    data: { version?: number; reason?: string },
+    currentUserRole: Role,
+    actingUserId?: string | null,
+  ) {
+    const attendance = await AttendanceRepository.findById(id);
+
+    if (!attendance) {
+      throw new Error("Attendance record not found");
+    }
+
+    ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+
+    const updated = await AttendanceRepository.updateWorkflow({
+      id,
+      expectedVersion: data.version,
+      workflowStatus: AttendanceWorkflowStatus.APPROVED,
+      data: {
+        approvedByUserId: actingUserId ?? null,
+        approvedAt: new Date(),
+        rejectedByUserId: null,
+        rejectedAt: null,
+        rejectionReason: null,
+        updatedByUserId: actingUserId ?? null,
+      },
+    });
+
+    if (!updated) {
+      throw staleAttendanceError();
+    }
+
+    invalidateAttendanceCaches();
+
+    return updated;
+  }
+
+  static async rejectAttendance(
+    id: string,
+    data: { version?: number; reason?: string },
+    currentUserRole: Role,
+    actingUserId?: string | null,
+  ) {
+    const attendance = await AttendanceRepository.findById(id);
+
+    if (!attendance) {
+      throw new Error("Attendance record not found");
+    }
+
+    ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+    assertWorkflowNotLocked(attendance as any);
+    await assertAttendanceNotLocked(attendance.employeeId, attendance.date);
+
+    const updated = await AttendanceRepository.updateWorkflow({
+      id,
+      expectedVersion: data.version,
+      workflowStatus: AttendanceWorkflowStatus.REJECTED,
+      data: {
+        rejectedByUserId: actingUserId ?? null,
+        rejectedAt: new Date(),
+        rejectionReason: data.reason ?? null,
+        updatedByUserId: actingUserId ?? null,
+      },
+    });
+
+    if (!updated) {
+      throw staleAttendanceError();
+    }
+
+    invalidateAttendanceCaches();
+
+    return updated;
+  }
+
+  static async lockAttendance(
+    id: string,
+    data: { version?: number; reason?: string },
+    currentUserRole: Role,
+    actingUserId?: string | null,
+  ) {
+    const attendance = await AttendanceRepository.findById(id);
+
+    if (!attendance) {
+      throw new Error("Attendance record not found");
+    }
+
+    ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+
+    const updated = await AttendanceRepository.updateWorkflow({
+      id,
+      expectedVersion: data.version,
+      workflowStatus: AttendanceWorkflowStatus.LOCKED,
+      data: {
+        lockedByUserId: actingUserId ?? null,
+        lockedAt: new Date(),
+        updatedByUserId: actingUserId ?? null,
+      },
+    });
+
+    if (!updated) {
+      throw staleAttendanceError();
+    }
+
+    invalidateAttendanceCaches();
+
+    return updated;
+  }
+
+  static async reopenAttendance(
+    id: string,
+    data: { version?: number; reason?: string },
+    currentUserRole: Role,
+    actingUserId?: string | null,
+  ) {
+    const attendance = await AttendanceRepository.findById(id);
+
+    if (!attendance) {
+      throw new Error("Attendance record not found");
+    }
+
+    ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+    await assertAttendanceNotLocked(attendance.employeeId, attendance.date);
+
+    const updated = await AttendanceRepository.updateWorkflow({
+      id,
+      expectedVersion: data.version,
+      workflowStatus: AttendanceWorkflowStatus.APPROVED,
+      data: {
+        lockedByUserId: null,
+        lockedAt: null,
+        updatedByUserId: actingUserId ?? null,
+      },
+    });
+
+    if (!updated) {
+      throw staleAttendanceError();
+    }
+
+    invalidateAttendanceCaches();
+
+    return updated;
   }
 
   static async deleteAttendance(id: string, currentUserRole: Role) {
@@ -793,6 +1011,7 @@ export class AttendanceService {
     }
 
     await assertAttendanceNotLocked(attendance.employeeId, attendance.date);
+    assertWorkflowNotLocked(attendance as any);
 
     const deletedAttendance = await AttendanceRepository.delete(id);
 
@@ -806,8 +1025,10 @@ export class AttendanceService {
       attendanceId: string;
       status: AttendanceStatus;
       reason: string;
+      version?: number;
     } & AttendanceOtInput)[],
     currentUserRole: Role,
+    actingUserId?: string | null,
   ) {
     const seen = new Set<string>();
     const normalizedRecords: ({
@@ -856,6 +1077,7 @@ export class AttendanceService {
       const attendance = attendanceMap.get(record.attendanceId)!;
 
       ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+      assertWorkflowNotLocked(attendance as any);
       ensureNotFutureDate(attendance.date);
       ensureDateOnOrAfterJoining({
         date: attendance.date,
@@ -891,6 +1113,8 @@ export class AttendanceService {
       return {
         attendanceId: record.attendanceId,
         status: record.status,
+        version: record.version,
+        updatedByUserId: actingUserId ?? null,
         ...(await buildAttendancePayload(
           attendance.date,
           {
@@ -933,6 +1157,10 @@ export class AttendanceService {
 
     const updatedAttendances =
       await AttendanceRepository.updateMany(normalizedRecords);
+
+    if (updatedAttendances.length !== normalizedRecords.length) {
+      throw staleAttendanceError();
+    }
 
     invalidateAttendanceCaches();
 
@@ -986,6 +1214,7 @@ export class AttendanceService {
     });
 
     for (const attendance of attendances) {
+      assertWorkflowNotLocked(attendance as any);
       assertNotLockedFromPreloadedPayrolls(
         attendance.employeeId,
         attendance.date,

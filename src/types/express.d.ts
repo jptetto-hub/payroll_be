@@ -5,6 +5,8 @@ declare global {
     interface Request {
       user: {
         id: string;
+        employeeId: string;
+        appUserId?: string | null;
         phone: string;
         email?: string | null;
         role: Role;

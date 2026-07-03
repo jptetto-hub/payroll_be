@@ -4,9 +4,12 @@ import jwt from "jsonwebtoken";
 import { Role } from "@prisma/client";
 import { env } from "../../config/env";
 import { redis } from "../../config/redis";
+import { readPrisma } from "../../config/prisma";
 
 type SessionTokenPayload = {
   id: string;
+  employeeId?: string | null;
+  appUserId?: string | null;
   phone: string;
   email?: string | null;
   role: Role;
@@ -148,6 +151,18 @@ export class AuthSessionService {
       await withRedisTimeout(redis.ttl(sessionKey(sessionId))),
       0,
     );
+  }
+
+  static findAppUserForLegacyEmployee(employeeId: string) {
+    return readPrisma.appUser.findFirst({
+      where: {
+        employeeId,
+        status: "ACTIVE",
+      },
+      select: {
+        id: true,
+      },
+    });
   }
 
   static setCookie(res: Response, token: string) {

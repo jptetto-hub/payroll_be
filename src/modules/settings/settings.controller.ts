@@ -1,21 +1,48 @@
 import { Request, Response, NextFunction } from "express";
 import { SettingsService } from "./settings.service";
 import { AuditLogService } from "../audit-logs/audit-log.service";
+import { PermissionService } from "../permissions/permission.service";
 
 export class SettingsController {
   static async getMyPermissions(req: Request, res: Response, next: NextFunction) {
     try {
       const permissions = await SettingsService.getRolePermissions();
+      const legacyPermissions =
+        req.user.role === "SUPER_ADMIN"
+          ? Object.fromEntries(
+              Object.keys(permissions.ADMIN).map((key) => [key, true]),
+            )
+          : permissions[req.user.role as "ADMIN" | "USER"] ??
+            (await PermissionService.getLegacyModulePermissionsForUser({
+              appUserId: req.user.appUserId,
+              legacyRole: req.user.role,
+            }));
 
       res.json({
         success: true,
         message: "Role permissions fetched successfully",
-        data:
-          req.user.role === "SUPER_ADMIN"
-            ? Object.fromEntries(
-                Object.keys(permissions.ADMIN).map((key) => [key, true]),
-              )
-            : permissions[req.user.role],
+        data: legacyPermissions,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async getMyActionPermissions(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await PermissionService.getActionPermissionsForUser({
+        appUserId: req.user.appUserId,
+        legacyRole: req.user.role,
+      });
+
+      res.json({
+        success: true,
+        message: "Action permissions fetched successfully",
+        data: result,
       });
     } catch (error) {
       next(error);

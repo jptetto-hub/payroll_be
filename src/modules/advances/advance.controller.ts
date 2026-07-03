@@ -24,6 +24,16 @@ type ManualDeductionQuery = {
   periodEnd: string;
 };
 
+const actingUserId = (req: Request) => req.user.appUserId ?? req.user.id;
+
+const auditActor = (req: Request) => ({
+  userId: req.user.id,
+  appUserId: req.user.appUserId ?? undefined,
+  employeeId: req.user.employeeId,
+  ipAddress: req.ip,
+  skipRelationValidation: true,
+});
+
 export class AdvanceController {
   static async deductionPreview(
     req: Request,
@@ -51,13 +61,13 @@ export class AdvanceController {
       const result = await AdvanceService.createAdvance(
         req.body,
         req.user.role,
+        actingUserId(req),
       );
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "CREATE",
         module: "ADVANCE",
         newData: result,
-        ipAddress: req.ip,
       });
       res.status(201).json({
         success: true,
@@ -202,14 +212,14 @@ export class AdvanceController {
         req.body,
         req.user.role,
         req.user.id,
+        actingUserId(req),
       );
 
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "UPDATE",
         module: "ADVANCE",
         newData: result,
-        ipAddress: req.ip,
       });
 
       res.json({
@@ -234,13 +244,12 @@ export class AdvanceController {
       );
 
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "DELETE",
         module: "ADVANCE",
         newData: {
           deletedManualDeduction: result,
         },
-        ipAddress: req.ip,
       });
 
       res.json({
@@ -263,16 +272,16 @@ export class AdvanceController {
         req.params.id,
         req.body,
         req.user.role,
+        actingUserId(req),
       );
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "UPDATE",
         module: "ADVANCE",
         newData: {
           advance: result,
           reason: req.body.reason,
         },
-        ipAddress: req.ip,
       });
       res.json({
         success: true,
@@ -296,18 +305,78 @@ export class AdvanceController {
         req.body.reason,
       );
       await AuditLogService.log({
-        userId: req.user.id,
+        ...auditActor(req),
         action: "DELETE",
         module: "ADVANCE",
         newData: {
           deletedAdvance: result,
           reason: req.body.reason,
         },
-        ipAddress: req.ip,
       });
       res.json({
         success: true,
         message: "Advance deleted successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async approve(
+    req: Request<AdvanceParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await AdvanceService.approveAdvance(
+        req.params.id,
+        req.user.role,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "APPROVE",
+        module: "ADVANCE",
+        entityId: result.id,
+        newData: result,
+      });
+
+      res.json({
+        success: true,
+        message: "Advance approved successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async reject(
+    req: Request<AdvanceParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await AdvanceService.rejectAdvance(
+        req.params.id,
+        req.user.role,
+        req.body.reason,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "REJECT",
+        module: "ADVANCE",
+        entityId: result.id,
+        newData: { advance: result, reason: req.body.reason },
+      });
+
+      res.json({
+        success: true,
+        message: "Advance rejected successfully",
         data: result,
       });
     } catch (error) {

@@ -49,7 +49,7 @@ export class SalaryHistoryService {
     employeeId: string;
     salaryAmount: number;
     effectiveFrom: string;
-  }) {
+  }, actingUserId?: string | null) {
     const employee = await SalaryHistoryRepository.findEmployee(
       data.employeeId,
     );
@@ -95,6 +95,10 @@ export class SalaryHistoryService {
       employeeId: data.employeeId,
       salaryAmount: data.salaryAmount,
       effectiveFrom,
+      createdByUserId: actingUserId ?? null,
+      updatedByUserId: actingUserId ?? null,
+      approvedByUserId: actingUserId ?? null,
+      approvedAt: new Date(),
     });
 
     invalidateSalaryHistoryReadCaches(data.employeeId);
@@ -240,6 +244,7 @@ export class SalaryHistoryService {
       correctionReason: string;
     },
     currentUserRole: Role,
+    actingUserId?: string | null,
   ) {
     if (currentUserRole !== Role.SUPER_ADMIN) {
       throw new Error("Only SUPER_ADMIN can update salary history");
@@ -298,6 +303,7 @@ export class SalaryHistoryService {
       ...(effectiveFrom && {
         effectiveFrom,
       }),
+      updatedByUserId: actingUserId ?? null,
     });
 
     invalidateSalaryHistoryReadCaches(existing.employeeId);

@@ -1,4 +1,5 @@
 import {
+  ApprovalStatus,
   AdvanceDeductionMode,
   Prisma,
   Role,
@@ -343,6 +344,7 @@ export class AdvanceService {
       excludeAdvanceId?: string;
     },
     currentUserRole: Role,
+    actingUserId?: string | null,
   ) {
     const employee = await AdvanceRepository.findEmployee(data.employeeId);
 
@@ -562,6 +564,7 @@ export class AdvanceService {
       note?: string;
     },
     currentUserRole: Role,
+    actingUserId?: string | null,
   ) {
     const employee = await AdvanceRepository.findEmployee(data.employeeId);
 
@@ -641,6 +644,11 @@ export class AdvanceService {
       cycleEndDate: cycle.cycleEndDate,
       remainingAmount: data.amount,
       isSettled: false,
+      approvalStatus: ApprovalStatus.APPROVED,
+      createdByUserId: actingUserId ?? null,
+      updatedByUserId: actingUserId ?? null,
+      approvedByUserId: actingUserId ?? null,
+      approvedAt: new Date(),
       ...(data.note !== undefined && { note: data.note }),
     });
     const ledgerEntry = await LedgerService.createAdvanceLedger({
@@ -1060,6 +1068,7 @@ export class AdvanceService {
     },
     currentUserRole: Role,
     currentUserId?: string,
+    actingUserId?: string | null,
   ) {
     const employee = await AdvanceRepository.findEmployee(data.employeeId);
 
@@ -1152,6 +1161,11 @@ export class AdvanceService {
       amount: data.amount,
       ...(data.note !== undefined && { note: data.note }),
       ...(currentUserId && { createdById: currentUserId }),
+      createdByUserId: actingUserId ?? null,
+      updatedByUserId: actingUserId ?? null,
+      approvedByUserId: actingUserId ?? null,
+      approvedAt: new Date(),
+      approvalStatus: ApprovalStatus.APPROVED,
     });
 
     invalidateAdvanceReadCaches();
@@ -1198,6 +1212,7 @@ export class AdvanceService {
       reason: string;
     },
     currentUserRole: Role,
+    actingUserId?: string | null,
   ) {
     const advance = await AdvanceRepository.findById(id);
 
@@ -1265,6 +1280,7 @@ export class AdvanceService {
       cycleStartDate?: Date;
       cycleEndDate?: Date;
       note?: string;
+      updatedByUserId?: string | null;
     } = {};
 
     if (data.amount !== undefined) {
@@ -1287,6 +1303,8 @@ export class AdvanceService {
     if (data.note !== undefined) {
       updateData.note = data.note;
     }
+
+    updateData.updatedByUserId = actingUserId ?? null;
     if (advance.employee.advanceDeductionMode === AdvanceDeductionMode.AUTO) {
       await ensureSalaryAvailableForAdvanceCycle({
         employeeId: advance.employeeId,
@@ -1334,5 +1352,68 @@ export class AdvanceService {
     invalidateAdvanceReadCaches();
 
     return deletedAdvance;
+  }
+
+  static async approveAdvance(
+    id: string,
+    currentUserRole: Role,
+    actingUserId?: string | null,
+  ) {
+    const advance = await AdvanceRepository.findById(id);
+
+    if (!advance) {
+      throw new Error("Advance not found");
+    }
+
+    ensureAccessToEmployee(advance.employee.role, currentUserRole);
+
+    const updated = await AdvanceRepository.updateApproval(id, {
+      approvalStatus: ApprovalStatus.APPROVED,
+      approvedByUserId: actingUserId ?? null,
+      approvedAt: new Date(),
+      rejectedByUserId: null,
+      rejectedAt: null,
+      rejectionReason: null,
+      updatedByUserId: actingUserId ?? null,
+    });
+
+    invalidateAdvanceReadCaches();
+
+    return updated;
+  }
+
+  static async rejectAdvance(
+    id: string,
+    currentUserRole: Role,
+    reason: string | undefined,
+    actingUserId?: string | null,
+  ) {
+    if (!reason || reason.trim().length < 5) {
+      throw new Error("Reject reason is required");
+    }
+
+    const advance = await AdvanceRepository.findById(id);
+
+    if (!advance) {
+      throw new Error("Advance not found");
+    }
+
+    ensureAccessToEmployee(advance.employee.role, currentUserRole);
+
+    if (advance.lockedByPayrollId) {
+      throw new Error("Payroll-locked advance cannot be rejected");
+    }
+
+    const updated = await AdvanceRepository.updateApproval(id, {
+      approvalStatus: ApprovalStatus.REJECTED,
+      rejectedByUserId: actingUserId ?? null,
+      rejectedAt: new Date(),
+      rejectionReason: reason,
+      updatedByUserId: actingUserId ?? null,
+    });
+
+    invalidateAdvanceReadCaches();
+
+    return updated;
   }
 }

@@ -1,4 +1,3 @@
-import cron from "node-cron";
 import { SalaryType, SchedulerRunStatus } from "@prisma/client";
 import { SchedulerRepository } from "../modules/scheduler/scheduler.repository";
 import { SchedulerService } from "../modules/scheduler/scheduler.service";
@@ -127,6 +126,7 @@ async function enqueuePayrollIfPending(params: {
 }
 
 export const startPayrollCron = async () => {
+  const { default: cron } = await import("node-cron");
   const setting = await SchedulerRepository.getSystemSetting();
   const cronTimezone = getConfiguredTimezone(
     process.env.PAYROLL_CRON_TIMEZONE || setting?.organizationTimezone,

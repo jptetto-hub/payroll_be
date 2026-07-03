@@ -23,3 +23,9 @@ export const recalculatePayrollSchema = z.object({
     reason: z.string().min(5, "Recalculation reason is required").max(250),
   }),
 });
+
+export const payrollDecisionSchema = z.object({
+  body: z.object({
+    reason: z.string().min(5).max(250).optional(),
+  }),
+});

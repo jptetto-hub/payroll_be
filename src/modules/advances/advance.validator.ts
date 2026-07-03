@@ -86,3 +86,9 @@ export const deleteAdvanceSchema = z.object({
     reason: z.string().min(5, "Delete reason is required").max(250),
   }),
 });
+
+export const advanceApprovalSchema = z.object({
+  body: z.object({
+    reason: z.string().min(5).max(250).optional(),
+  }),
+});

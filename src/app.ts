@@ -13,6 +13,8 @@ import { requestIdMiddleware } from "./middlewares/requestId.middleware";
 import { prisma } from "./config/prisma";
 import { redis } from "./config/redis";
 import authRoutes from "./modules/auth/auth.routes";
+import userRoutes from "./modules/users/user.routes";
+import roleRoutes from "./modules/roles/role.routes";
 import employeeRoutes from "./modules/employees/employee.routes";
 import salaryHistoryRoutes from "./modules/salary-history/salary-history.routes";
 import attendanceRoutes from "./modules/attendance/attendance.routes";
@@ -135,6 +137,10 @@ app.get("/api/health/redis", async (_req, res, next) => {
 app.use("/api/health", healthRoutes);
 
 app.use("/api/auth", authRoutes);
+
+app.use("/api/users", userRoutes);
+
+app.use("/api/roles", roleRoutes);
 
 app.use("/api/test", rbacTestRoutes);
 

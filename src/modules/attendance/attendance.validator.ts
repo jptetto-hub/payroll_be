@@ -66,6 +66,7 @@ export const updateAttendanceSchema = z.object({
   body: z.object({
     status: z.nativeEnum(AttendanceStatus),
     reason: z.string().min(5, "Update reason is required").max(250),
+    version: z.number().int().min(1).optional(),
     ...otFieldsSchema,
   }),
 });
@@ -87,6 +88,7 @@ export const bulkUpdateAttendanceSchema = z.object({
           attendanceId: z.string().uuid("Valid attendanceId is required"),
           status: z.nativeEnum(AttendanceStatus),
           reason: z.string().min(5).max(250),
+          version: z.number().int().min(1).optional(),
           ...otFieldsSchema,
         }),
       )
@@ -102,5 +104,12 @@ export const bulkDeleteAttendanceSchema = z.object({
       .min(1, "At least one attendanceId is required")
       .max(100, "Maximum 100 records can be deleted at once"),
     reason: z.string().min(5, "Delete reason is required").max(250),
+  }),
+});
+
+export const attendanceDecisionSchema = z.object({
+  body: z.object({
+    reason: z.string().min(5).max(250).optional(),
+    version: z.number().int().min(1).optional(),
   }),
 });

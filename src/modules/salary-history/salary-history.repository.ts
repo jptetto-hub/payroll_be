@@ -5,6 +5,10 @@ export class SalaryHistoryRepository {
     employeeId: string;
     salaryAmount: number;
     effectiveFrom: Date;
+    createdByUserId?: string | null;
+    updatedByUserId?: string | null;
+    approvedByUserId?: string | null;
+    approvedAt?: Date | null;
   }) {
     return prisma.salaryHistory.create({ data });
   }
@@ -120,6 +124,7 @@ export class SalaryHistoryRepository {
     data: {
       salaryAmount?: number;
       effectiveFrom?: Date;
+      updatedByUserId?: string | null;
     },
   ) {
     return prisma.salaryHistory.update({

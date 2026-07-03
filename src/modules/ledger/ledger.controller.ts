@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { LedgerService } from "./ledger.service";
+import { AuditLogService } from "../audit-logs/audit-log.service";
 
 type EmployeeParams = {
   employeeId: string;
@@ -14,6 +15,40 @@ type LedgerParams = {
 };
 
 export class LedgerController {
+  static async createAdjustment(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await LedgerService.createManualAdjustment({
+        employeeId: req.body.employeeId,
+        debit: req.body.debit,
+        credit: req.body.credit,
+        date: req.body.date,
+        reason: req.body.reason,
+        currentRole: req.user.role,
+        actingUserId: req.user.appUserId ?? req.user.id,
+      });
+
+      await AuditLogService.log({
+        userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
+        employeeId: req.user.employeeId,
+        action: "CREATE",
+        module: "LEDGER_ADJUSTMENT",
+        entityId: result.id,
+        newData: result,
+        ipAddress: req.ip,
+        skipRelationValidation: true,
+      });
+
+      res.status(201).json({
+        success: true,
+        message: "Ledger adjustment created successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async list(req: Request, res: Response, next: NextFunction) {
     try {
       const result = await LedgerService.list(req.query, req.user);

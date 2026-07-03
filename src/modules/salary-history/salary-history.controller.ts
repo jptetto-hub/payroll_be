@@ -15,10 +15,12 @@ export class SalaryHistoryController {
     try {
       const salaryHistory = await SalaryHistoryService.createSalaryHistory(
         req.body,
+        req.user.appUserId ?? req.user.id,
       );
 
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "CREATE",
         module: "SALARY_HISTORY",
         newData: salaryHistory,
@@ -70,9 +72,11 @@ export class SalaryHistoryController {
         req.params.id,
         req.body,
         req.user.role,
+        req.user.appUserId ?? req.user.id,
       );
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "UPDATE",
         module: "SALARY_HISTORY",
         newData: {
@@ -105,6 +109,7 @@ export class SalaryHistoryController {
       );
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "DELETE",
         module: "SALARY_HISTORY",
         newData: {
