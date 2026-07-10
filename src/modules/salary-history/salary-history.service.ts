@@ -34,22 +34,70 @@ const ensureDateOnOrAfterJoining = (params: {
   }
 };
 
+type SalaryHistoryBatchResult = {
+  salaryHistoryId: string | null;
+  employeeId: string | null;
+  employeeCode: string | null;
+  employeeName: string | null;
+  status: "SUCCESS" | "SKIPPED" | "FAILED";
+  message: string;
+};
+
+const buildSalaryHistoryBatchSummary = (
+  totalSelected: number,
+  results: SalaryHistoryBatchResult[],
+) => ({
+  totalSelected,
+  processed: results.filter((item) => item.status === "SUCCESS").length,
+  skipped: results.filter((item) => item.status === "SKIPPED").length,
+  failed: results.filter((item) => item.status === "FAILED").length,
+});
+
+type SalaryHistoryAuthUser = {
+  id: string;
+  role: Role;
+};
+
 export class SalaryHistoryService {
   private static ensureAllowedReadAccess(
-    employeeId: string,
+    employee: { id: string; role: Role },
     currentUserRole: Role,
     currentUserId: string,
   ) {
-    if (currentUserRole === Role.USER && employeeId !== currentUserId) {
-      throw new Error("USER can view only own salary history");
+    if (currentUserRole === Role.USER && employee.id !== currentUserId) {
+      throw new AppError("You can view only your own salary history", 403);
+    }
+
+    if (currentUserRole === Role.ADMIN && employee.role !== Role.USER) {
+      throw new AppError("ADMIN can access salary only for USER employees", 403);
     }
   }
 
-  static async createSalaryHistory(data: {
-    employeeId: string;
-    salaryAmount: number;
-    effectiveFrom: string;
-  }, actingUserId?: string | null) {
+  private static ensureAllowedWriteAccess(
+    employee: { id: string; role: Role },
+    authUser: SalaryHistoryAuthUser,
+  ) {
+    if (authUser.role === Role.USER && employee.id !== authUser.id) {
+      throw new AppError("You can manage only your own salary history", 403);
+    }
+
+    if (authUser.role === Role.ADMIN && employee.role !== Role.USER) {
+      throw new AppError(
+        "ADMIN can manage salary only for USER employees",
+        403,
+      );
+    }
+  }
+
+  static async createSalaryHistory(
+    data: {
+      employeeId: string;
+      salaryAmount: number;
+      effectiveFrom: string;
+    },
+    authUser: SalaryHistoryAuthUser,
+    actingUserId?: string | null,
+  ) {
     const employee = await SalaryHistoryRepository.findEmployee(
       data.employeeId,
     );
@@ -57,6 +105,8 @@ export class SalaryHistoryService {
     if (!employee) {
       throw new Error("Employee not found");
     }
+
+    this.ensureAllowedWriteAccess(employee, authUser);
 
     if (employee.status !== "ACTIVE") {
       throw new Error("Cannot add salary history for inactive employee");
@@ -106,19 +156,138 @@ export class SalaryHistoryService {
     return salaryHistory;
   }
 
+  static async getCurrentSalarySummary(
+    employeeIds: string[],
+    authUser: { id: string; role: Role },
+  ) {
+    const uniqueEmployeeIds = Array.from(new Set(employeeIds.filter(Boolean)));
+
+    if (!uniqueEmployeeIds.length) {
+      return [];
+    }
+
+    const [employees, currentSalaries] = await Promise.all([
+      SalaryHistoryRepository.findEmployeesForSummary(uniqueEmployeeIds),
+      SalaryHistoryRepository.getCurrentSalaries(uniqueEmployeeIds),
+    ]);
+    const salaryByEmployeeId = new Map<string, (typeof currentSalaries)[number]>();
+
+    for (const salary of currentSalaries) {
+      if (!salaryByEmployeeId.has(salary.employeeId)) {
+        salaryByEmployeeId.set(salary.employeeId, salary);
+      }
+    }
+
+    return employees
+      .filter((employee) => {
+        if (authUser.role === Role.USER) {
+          return employee.id === authUser.id;
+        }
+
+        if (authUser.role === Role.ADMIN) {
+          return employee.role === Role.USER;
+        }
+
+        return true;
+      })
+      .map((employee) => ({
+        employee,
+        salary: salaryByEmployeeId.get(employee.id) ?? null,
+      }));
+  }
+
+  static async bulkCreateSalaryHistory(
+    records: {
+      employeeId: string;
+      salaryAmount: number;
+      effectiveFrom: string;
+    }[],
+    authUser: SalaryHistoryAuthUser,
+    actingUserId?: string | null,
+  ) {
+    const seenKeys = new Set<string>();
+    const results: SalaryHistoryBatchResult[] = [];
+    const recordsByIndex = records.map((record) => ({
+      record,
+      effectiveFrom: new Date(record.effectiveFrom),
+    }));
+
+    for (const { record, effectiveFrom } of recordsByIndex) {
+      const batchKey = `${record.employeeId}|${formatDate(effectiveFrom)}`;
+
+      if (seenKeys.has(batchKey)) {
+        results.push({
+          salaryHistoryId: null,
+          employeeId: record.employeeId,
+          employeeCode: null,
+          employeeName: null,
+          status: "SKIPPED",
+          message:
+            "Duplicate employee/effective date in this batch was skipped",
+        });
+        continue;
+      }
+
+      seenKeys.add(batchKey);
+
+      try {
+        const salaryHistory = await this.createSalaryHistory(
+          record,
+          authUser,
+          actingUserId,
+        );
+        const employee = await SalaryHistoryRepository.findEmployee(
+          record.employeeId,
+        );
+
+        results.push({
+          salaryHistoryId: salaryHistory.id,
+          employeeId: salaryHistory.employeeId,
+          employeeCode: employee?.employeeCode ?? null,
+          employeeName: employee?.name ?? null,
+          status: "SUCCESS",
+          message: "Salary revision created successfully",
+        });
+      } catch (error) {
+        const employee = await SalaryHistoryRepository.findEmployee(
+          record.employeeId,
+        );
+
+        results.push({
+          salaryHistoryId: null,
+          employeeId: record.employeeId,
+          employeeCode: employee?.employeeCode ?? null,
+          employeeName: employee?.name ?? null,
+          status: "FAILED",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Salary revision failed",
+        });
+      }
+    }
+
+    return {
+      success: true,
+      message: "Bulk salary revisions processed",
+      summary: buildSalaryHistoryBatchSummary(records.length, results),
+      results,
+    };
+  }
+
   static async listSalaryHistory(
     employeeId: string,
     currentUserRole: Role,
     currentUserId: string,
     query: any,
   ) {
-    this.ensureAllowedReadAccess(employeeId, currentUserRole, currentUserId);
-
     const { page, limit, skip, take } = getPagination(query);
     const cacheKey = CacheService.buildKey(
       SALARY_HISTORY_READ_CACHE_PREFIX,
       employeeId,
       "list",
+      currentUserRole,
+      currentUserId,
       page,
       limit,
     );
@@ -138,6 +307,8 @@ export class SalaryHistoryService {
       throw new Error("Employee not found");
     }
 
+    this.ensureAllowedReadAccess(employee, currentUserRole, currentUserId);
+
     const result = {
       data: {
         employee,
@@ -156,11 +327,12 @@ export class SalaryHistoryService {
     currentUserRole: Role,
     currentUserId: string,
   ) {
-    this.ensureAllowedReadAccess(employeeId, currentUserRole, currentUserId);
     const cacheKey = CacheService.buildKey(
       SALARY_HISTORY_READ_CACHE_PREFIX,
       employeeId,
       "current",
+      currentUserRole,
+      currentUserId,
     );
     const cached = await CacheService.get<any>(cacheKey);
 
@@ -176,6 +348,8 @@ export class SalaryHistoryService {
     if (!employee) {
       throw new Error("Employee not found");
     }
+
+    this.ensureAllowedReadAccess(employee, currentUserRole, currentUserId);
 
     const result = {
       employee,
@@ -193,8 +367,6 @@ export class SalaryHistoryService {
     currentUserRole: Role,
     currentUserId: string,
   ) {
-    this.ensureAllowedReadAccess(employeeId, currentUserRole, currentUserId);
-
     const targetDate = new Date(date);
 
     if (Number.isNaN(targetDate.getTime())) {
@@ -204,6 +376,8 @@ export class SalaryHistoryService {
       SALARY_HISTORY_READ_CACHE_PREFIX,
       employeeId,
       "resolve",
+      currentUserRole,
+      currentUserId,
       formatDate(targetDate),
     );
     const cached = await CacheService.get<any>(cacheKey);
@@ -220,6 +394,8 @@ export class SalaryHistoryService {
     if (!employee) {
       throw new Error("Employee not found");
     }
+
+    this.ensureAllowedReadAccess(employee, currentUserRole, currentUserId);
 
     if (!salary) {
       throw new AppError("No salary history found for the selected date", 404);
@@ -243,18 +419,16 @@ export class SalaryHistoryService {
       effectiveFrom?: string;
       correctionReason: string;
     },
-    currentUserRole: Role,
+    authUser: SalaryHistoryAuthUser,
     actingUserId?: string | null,
   ) {
-    if (currentUserRole !== Role.SUPER_ADMIN) {
-      throw new Error("Only SUPER_ADMIN can update salary history");
-    }
-
     const existing = await SalaryHistoryRepository.findById(id);
 
     if (!existing) {
       throw new Error("Salary history record not found");
     }
+
+    this.ensureAllowedWriteAccess(existing.employee, authUser);
 
     let effectiveFrom: Date | undefined;
 
@@ -313,13 +487,9 @@ export class SalaryHistoryService {
 
   static async deleteSalaryHistory(
     id: string,
-    currentUserRole: Role,
+    authUser: SalaryHistoryAuthUser,
     reason?: string,
   ) {
-    if (currentUserRole !== Role.SUPER_ADMIN) {
-      throw new Error("Only SUPER_ADMIN can delete salary history");
-    }
-
     if (!reason || reason.trim().length < 5) {
       throw new Error("Delete reason is required");
     }
@@ -329,6 +499,8 @@ export class SalaryHistoryService {
     if (!existing) {
       throw new Error("Salary history record not found");
     }
+
+    this.ensureAllowedWriteAccess(existing.employee, authUser);
 
     const histories = await SalaryHistoryRepository.listByEmployee(
       existing.employeeId,

@@ -31,7 +31,6 @@ import settingsRoutes from "./modules/settings/settings.routes";
 import dashboardRoutes from "./modules/dashboard/dashboard.routes";
 import maintenanceRoutes from "./modules/maintenance/maintenance.routes";
 import healthRoutes from "./modules/health/health.routes";
-import rbacTestRoutes from "./modules/auth/rbac-test.routes";
 import { authMiddleware } from "./middlewares/auth.middleware";
 import { requireFeaturePermission } from "./middlewares/feature-permission.middleware";
 
@@ -141,8 +140,6 @@ app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 
 app.use("/api/roles", roleRoutes);
-
-app.use("/api/test", rbacTestRoutes);
 
 app.use("/api/employees", employeeRoutes);
 

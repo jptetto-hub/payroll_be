@@ -1,6 +1,7 @@
 import {
   AdvanceDeductionMode,
   AttendanceStatus,
+  Role,
   SalaryType,
 } from "@prisma/client";
 import { SalaryCalculationRepository } from "./salary-calculation.repository";
@@ -9,6 +10,7 @@ import { getWorkingDatesBetween } from "../../shared/payroll/payrollDate.utils";
 import { getEffectivePayrollPeriod } from "../../shared/payroll/payrollPeriod.utils";
 import { OvertimeService } from "../../services/overtime.service";
 import { PerformanceTimer } from "../../utils/performanceTimer";
+import { AppError } from "../../shared/utils/app-error";
 
 const parseDateOnly = (value: string) => {
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -137,6 +139,7 @@ type SalaryPreviewEmployee = {
   id: string;
   employeeCode: string;
   name: string;
+  role: Role;
   status: string;
   salaryType: SalaryType;
   advanceDeductionMode?: AdvanceDeductionMode;
@@ -145,6 +148,7 @@ type SalaryPreviewEmployee = {
 
 type SalaryPreviewOptions = {
   employee?: SalaryPreviewEmployee;
+  authUser?: { id: string; role: Role };
   skipActivePayrollSnapshot?: boolean;
   manualDeductionAmountOverride?: number;
   recalculationPayrollSnapshot?: {
@@ -312,6 +316,14 @@ export class SalaryCalculationService {
 
     if (!employee) {
       throw new Error("Employee not found");
+    }
+
+    if (options.authUser?.role === Role.USER && employee.id !== options.authUser.id) {
+      throw new AppError("You can preview only your own salary", 403);
+    }
+
+    if (options.authUser?.role === Role.ADMIN && employee.role !== Role.USER) {
+      throw new AppError("ADMIN can preview salary only for USER employees", 403);
     }
 
     if (employee.status !== "ACTIVE") {
@@ -894,4 +906,80 @@ export class SalaryCalculationService {
 
     return result;
   }
+
+  static async bulkPreview(data: {
+    records: Array<{
+      employeeId: string;
+      periodStart: string;
+      periodEnd: string;
+    }>;
+  }, options: { authUser?: { id: string; role: Role } } = {}) {
+    const results: Array<{
+      id?: string;
+      employeeId: string;
+      employeeCode?: string | null;
+      employeeName?: string | null;
+      status: "SUCCESS" | "SKIPPED" | "FAILED";
+      message: string;
+      preview?: unknown;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const record of data.records) {
+      const key = `${record.employeeId}:${record.periodStart}:${record.periodEnd}`;
+
+      if (seen.has(key)) {
+        results.push({
+          employeeId: record.employeeId,
+          status: "SKIPPED",
+          message: "Duplicate employee and period preview skipped",
+        });
+        continue;
+      }
+
+      seen.add(key);
+
+      try {
+        const preview = await this.preview(record, {
+          authUser: options.authUser,
+        });
+
+        results.push({
+          id: record.employeeId,
+          employeeId: record.employeeId,
+          employeeCode: preview.employee.employeeCode,
+          employeeName: preview.employee.name,
+          status: "SUCCESS",
+          message:
+            preview.attendanceSummary.missingDays > 0
+              ? `Preview generated with ${preview.attendanceSummary.missingDays} missing attendance day(s)`
+              : "Salary preview generated successfully",
+          preview,
+        });
+      } catch (error) {
+        results.push({
+          id: record.employeeId,
+          employeeId: record.employeeId,
+          employeeCode: null,
+          employeeName: null,
+          status: "FAILED",
+          message: error instanceof Error ? error.message : "Preview failed",
+        });
+      }
+    }
+
+    const summary = {
+      totalSelected: data.records.length,
+      processed: results.filter((item) => item.status === "SUCCESS").length,
+      skipped: results.filter((item) => item.status === "SKIPPED").length,
+      failed: results.filter((item) => item.status === "FAILED").length,
+    };
+
+    return {
+      success: summary.failed === 0,
+      summary,
+      results,
+    };
+  }
+
 }

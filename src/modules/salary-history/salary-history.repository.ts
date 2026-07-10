@@ -22,6 +22,7 @@ export class SalaryHistoryRepository {
             id: true,
             employeeCode: true,
             name: true,
+            role: true,
             salaryType: true,
             status: true,
             joiningDate: true,
@@ -38,6 +39,7 @@ export class SalaryHistoryRepository {
         id: true,
         employeeCode: true,
         name: true,
+        role: true,
         salaryType: true,
         status: true,
         joiningDate: true,
@@ -52,10 +54,33 @@ export class SalaryHistoryRepository {
         id: true,
         employeeCode: true,
         name: true,
+        role: true,
         salaryType: true,
         status: true,
         joiningDate: true,
       },
+    });
+  }
+
+  static findEmployeesForSummary(employeeIds: string[]) {
+    return readPrisma.employee.findMany({
+      where: {
+        id: {
+          in: employeeIds,
+        },
+      },
+      select: {
+        id: true,
+        employeeCode: true,
+        name: true,
+        department: true,
+        designation: true,
+        role: true,
+        salaryType: true,
+        status: true,
+        joiningDate: true,
+      },
+      orderBy: [{ employeeCode: "asc" }, { name: "asc" }],
     });
   }
 
@@ -102,6 +127,20 @@ export class SalaryHistoryRepository {
       orderBy: {
         effectiveFrom: "desc",
       },
+    });
+  }
+
+  static getCurrentSalaries(employeeIds: string[]) {
+    return readPrisma.salaryHistory.findMany({
+      where: {
+        employeeId: {
+          in: employeeIds,
+        },
+        effectiveFrom: {
+          lte: new Date(),
+        },
+      },
+      orderBy: [{ employeeId: "asc" }, { effectiveFrom: "desc" }],
     });
   }
 

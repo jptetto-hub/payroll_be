@@ -31,7 +31,10 @@ export class SinglePayrollGenerationProcessor {
           periodStart: data.periodStart,
           periodEnd: data.periodEnd,
         },
-        data.currentUserRole,
+        {
+          id: data.userId,
+          role: data.currentUserRole,
+        },
         {
           userId: data.userId,
           appUserId: data.appUserId,

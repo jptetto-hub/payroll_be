@@ -1,4 +1,5 @@
 import {
+  Role,
   SalaryType,
   SchedulerRunItemStatus,
   SchedulerRunStatus,
@@ -446,7 +447,10 @@ export class SchedulerService {
                 periodEnd: formatDate(currentPeriod.periodEnd),
                 createPayslip: false,
               },
-              "SUPER_ADMIN" as any,
+              {
+                id: options.triggeredByUserId ?? "SYSTEM",
+                role: Role.SUPER_ADMIN,
+              },
             );
 
             const payrollResult = payroll as any;

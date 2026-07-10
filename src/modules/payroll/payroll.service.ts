@@ -40,6 +40,62 @@ const parseDateOnly = (value: string) => {
 };
 
 const formatDate = (date: Date) => date.toISOString().slice(0, 10);
+
+const parseEmployeeIdsFilter = (value: unknown) => {
+  if (!value) return [] as string[];
+
+  const rawValues = Array.isArray(value)
+    ? value.flatMap((item) => String(item).split(","))
+    : String(value).split(",");
+
+  return Array.from(
+    new Set(
+      rawValues
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0 && item !== "all"),
+    ),
+  );
+};
+
+const resolveMultiEmployeePayrollScope = ({
+  authUser,
+  employeeIds,
+}: {
+  authUser: { id: string; role: Role };
+  employeeIds: string[];
+}) => {
+  if (!employeeIds.length) {
+    return resolveEmployeeScope({ authUser, employeeId: undefined });
+  }
+
+  if (authUser.role === Role.USER) {
+    const ownSelected = employeeIds.includes(authUser.id);
+
+    if (!ownSelected) {
+      throw new AppError("You can access only your own payroll data", 403);
+    }
+
+    return {
+      directEmployeeId: authUser.id,
+      employeeWhere: { id: authUser.id },
+    };
+  }
+
+  if (authUser.role === Role.ADMIN) {
+    return {
+      employeeWhere: {
+        id: { in: employeeIds },
+        role: Role.USER,
+      },
+    };
+  }
+
+  return {
+    employeeWhere: {
+      id: { in: employeeIds },
+    },
+  };
+};
 const PAYROLL_READ_CACHE_PREFIX = "payroll-read";
 const PAYROLL_READ_CACHE_TTL = 30;
 
@@ -336,10 +392,26 @@ type AuditContext = {
   ipAddress?: string | undefined;
 };
 
+type PayrollAuthUser = {
+  id: string;
+  role: Role;
+};
+
 const ensureEmployeeAccess = (targetRole: Role, currentRole: Role) => {
   if (currentRole === Role.ADMIN && targetRole !== Role.USER) {
-    throw new Error("ADMIN can generate payroll only for USER employees");
+    throw new Error("ADMIN can access payroll only for USER employees");
   }
+};
+
+const ensurePayrollWriteAccess = (
+  employee: { id: string; role: Role },
+  authUser: PayrollAuthUser,
+) => {
+  if (authUser.role === Role.USER && employee.id !== authUser.id) {
+    throw new AppError("You can manage only your own payroll", 403);
+  }
+
+  ensureEmployeeAccess(employee.role, authUser.role);
 };
 
 const validatePayrollPeriod = async (
@@ -380,7 +452,7 @@ export class PayrollService {
       periodEnd: string;
       createPayslip?: boolean;
     },
-    currentUserRole: Role,
+    authUser: PayrollAuthUser,
     auditContext?: AuditContext,
   ) {
     const timer = new PerformanceTimer("PayrollService.generate");
@@ -397,7 +469,7 @@ export class PayrollService {
       throw new Error("Cannot generate payroll for inactive employee");
     }
 
-    ensureEmployeeAccess(employee.role, currentUserRole);
+    ensurePayrollWriteAccess(employee, authUser);
 
     const periodStart = parseDateOnly(data.periodStart);
     const periodEnd = parseDateOnly(data.periodEnd);
@@ -753,12 +825,39 @@ export class PayrollService {
     };
   }
 
+  static async ensureCanGeneratePayroll(
+    employeeId: string,
+    authUser: PayrollAuthUser,
+  ) {
+    const employee = await PayrollRepository.findEmployee(employeeId);
+
+    if (!employee) {
+      throw new AppError("Employee not found", 404);
+    }
+
+    if (employee.status !== "ACTIVE") {
+      throw new AppError("Cannot generate payroll for inactive employee", 400);
+    }
+
+    ensurePayrollWriteAccess(employee, authUser);
+
+    return employee;
+  }
+
   static async list(query: any, authUser: { id: string; role: Role }) {
     const { limit, cursor } = getPayrollListCursorPagination(query);
-    const { directEmployeeId, employeeWhere } = resolveEmployeeScope({
-      authUser,
-      employeeId: query.employeeId,
-    });
+    const employeeIds = parseEmployeeIdsFilter(query.employeeIds);
+    const employeeScope = employeeIds.length
+      ? resolveMultiEmployeePayrollScope({ authUser, employeeIds })
+      : resolveEmployeeScope({
+          authUser,
+          employeeId: query.employeeId,
+        });
+    const { employeeWhere } = employeeScope;
+    const directEmployeeId =
+      "directEmployeeId" in employeeScope
+        ? employeeScope.directEmployeeId
+        : undefined;
     const from = query.from ? parseDateOnly(String(query.from)) : undefined;
     const to = query.to ? parseDateOnly(String(query.to)) : undefined;
     const cacheKey = CacheService.buildKey(
@@ -766,7 +865,7 @@ export class PayrollService {
       "list",
       authUser.role,
       authUser.id,
-      query.employeeId ?? "all",
+      employeeIds.length ? employeeIds.sort().join("|") : (query.employeeId ?? "all"),
       query.status ?? "all",
       query.search?.trim().toLowerCase() || "all",
       query.from ?? "all",
@@ -798,11 +897,13 @@ export class PayrollService {
     return result;
   }
 
-  static async getById(id: string) {
+  static async getById(id: string, authUser: { id: string; role: Role }) {
     const cacheKey = CacheService.buildKey(
       PAYROLL_READ_CACHE_PREFIX,
       "detail",
       id,
+      authUser.role,
+      authUser.id,
     );
     const cached = await CacheService.get<any>(cacheKey);
 
@@ -816,6 +917,14 @@ export class PayrollService {
       throw new Error("Payroll not found");
     }
 
+    if (authUser.role === Role.USER && payroll.employeeId !== authUser.id) {
+      throw new AppError("You can access only your own payroll data", 403);
+    }
+
+    if (payroll.employee) {
+      ensureEmployeeAccess(payroll.employee.role, authUser.role);
+    }
+
     void CacheService.set(cacheKey, payroll, PAYROLL_READ_CACHE_TTL);
 
     return payroll;
@@ -823,16 +932,20 @@ export class PayrollService {
 
   static async listByEmployee(
     employeeId: string,
-    currentUserRole: Role,
+    authUser: { id: string; role: Role },
     query: any,
   ) {
+    if (authUser.role === Role.USER && employeeId !== authUser.id) {
+      throw new AppError("You can access only your own payroll data", 403);
+    }
+
     const employee = await PayrollRepository.findEmployee(employeeId);
 
     if (!employee) {
       throw new Error("Employee not found");
     }
 
-    ensureEmployeeAccess(employee.role, currentUserRole);
+    ensureEmployeeAccess(employee.role, authUser.role);
 
     const { page, limit, skip, take } = getPagination(query);
     const from = query.from ? parseDateOnly(String(query.from)) : undefined;
@@ -845,6 +958,8 @@ export class PayrollService {
     const cacheKey = CacheService.buildKey(
       PAYROLL_READ_CACHE_PREFIX,
       "employee",
+      authUser.role,
+      authUser.id,
       employeeId,
       from ? formatDate(from) : "any-from",
       to ? formatDate(to) : "any-to",
@@ -874,13 +989,13 @@ export class PayrollService {
 
   static async cancelPayroll(
     id: string,
-    currentUserRole: Role,
+    authUser: PayrollAuthUser,
     reason: string,
     currentUserId?: string,
     currentAppUserId?: string,
     ipAddress?: string,
   ) {
-    if (currentUserRole !== Role.SUPER_ADMIN) {
+    if (authUser.role !== Role.SUPER_ADMIN) {
       throw new AppError("Only SUPER_ADMIN can cancel payroll", 400);
     }
 
@@ -1125,12 +1240,12 @@ export class PayrollService {
 
   static async recalculatePayroll(
     id: string,
-    currentUserRole: Role,
+    authUser: PayrollAuthUser,
     reason: string,
     currentUserId: string,
     currentAppUserId?: string,
   ) {
-    if (currentUserRole !== Role.SUPER_ADMIN) {
+    if (authUser.role !== Role.SUPER_ADMIN) {
       throw new Error("Only SUPER_ADMIN can recalculate payroll");
     }
 
@@ -1493,18 +1608,16 @@ export class PayrollService {
 
   static async approvePayroll(
     id: string,
-    currentUserRole: Role,
+    authUser: PayrollAuthUser,
     currentAppUserId?: string,
   ) {
-    if (currentUserRole !== Role.SUPER_ADMIN && currentUserRole !== Role.ADMIN) {
-      throw new AppError("Only ADMIN or SUPER_ADMIN can approve payroll", 403);
-    }
-
     const payroll = await PayrollRepository.findById(id);
 
     if (!payroll) {
       throw new AppError("Payroll not found", 404);
     }
+
+    ensurePayrollWriteAccess(payroll.employee, authUser);
 
     if (payroll.status !== PayrollStatus.GENERATED) {
       throw new AppError("Only GENERATED payroll can be approved", 400);
@@ -1526,18 +1639,16 @@ export class PayrollService {
 
   static async markPayrollPaid(
     id: string,
-    currentUserRole: Role,
+    authUser: PayrollAuthUser,
     currentAppUserId?: string,
   ) {
-    if (currentUserRole !== Role.SUPER_ADMIN && currentUserRole !== Role.ADMIN) {
-      throw new AppError("Only ADMIN or SUPER_ADMIN can mark payroll as paid", 403);
-    }
-
     const payroll = await PayrollRepository.findById(id);
 
     if (!payroll) {
       throw new AppError("Payroll not found", 404);
     }
+
+    ensurePayrollWriteAccess(payroll.employee, authUser);
 
     if (
       payroll.status !== PayrollStatus.APPROVED &&
@@ -1562,11 +1673,11 @@ export class PayrollService {
 
   static async reversePayroll(
     id: string,
-    currentUserRole: Role,
+    authUser: PayrollAuthUser,
     reason: string,
     currentAppUserId?: string,
   ) {
-    if (currentUserRole !== Role.SUPER_ADMIN) {
+    if (authUser.role !== Role.SUPER_ADMIN) {
       throw new AppError("Only SUPER_ADMIN can reverse payroll", 403);
     }
 

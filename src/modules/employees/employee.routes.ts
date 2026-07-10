@@ -1,16 +1,15 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { EmployeeController } from "./employee.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
+  bulkUpdateStatusSchema,
+  bulkUpdateWorkInfoSchema,
   createEmployeeSchema,
   updateEmployeeSchema,
   updateRoleSchema,
   updateStatusSchema,
 } from "./employee.validator";
-import { requireFeaturePermission } from "../../middlewares/feature-permission.middleware";
 import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 
 const router = Router();
@@ -19,8 +18,6 @@ router.use(authMiddleware);
 
 router.post(
   "/",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
-  requireFeaturePermission("EMPLOYEES"),
   requireActionPermission("employee.create"),
   validate(createEmployeeSchema),
   EmployeeController.create,
@@ -28,27 +25,38 @@ router.post(
 
 router.get(
   "/",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
-  requireFeaturePermission("EMPLOYEES"),
+  requireActionPermission("employee.view"),
   EmployeeController.list,
 );
 
 router.get(
   "/options",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("employee.view"),
   EmployeeController.options,
+);
+
+router.patch(
+  "/bulk/status",
+  requireActionPermission("employee.deactivate"),
+  validate(bulkUpdateStatusSchema),
+  EmployeeController.bulkUpdateStatus,
+);
+
+router.patch(
+  "/bulk/work-info",
+  requireActionPermission("employee.edit"),
+  validate(bulkUpdateWorkInfoSchema),
+  EmployeeController.bulkUpdateWorkInfo,
 );
 
 router.get(
   "/:id",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.USER),
+  requireActionPermission("employee.view"),
   EmployeeController.getById,
 );
 
 router.patch(
   "/:id",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
-  requireFeaturePermission("EMPLOYEES"),
   requireActionPermission("employee.edit"),
   validate(updateEmployeeSchema),
   EmployeeController.update,
@@ -56,8 +64,6 @@ router.patch(
 
 router.patch(
   "/:id/status",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
-  requireFeaturePermission("EMPLOYEES"),
   requireActionPermission("employee.deactivate"),
   validate(updateStatusSchema),
   EmployeeController.updateStatus,
@@ -65,7 +71,6 @@ router.patch(
 
 router.patch(
   "/:id/role",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("role.manage"),
   validate(updateRoleSchema),
   EmployeeController.updateRole,

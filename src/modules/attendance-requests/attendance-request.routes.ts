@@ -1,8 +1,6 @@
-import { Router } from "express";
-import { Role } from "@prisma/client";
+import { NextFunction, Request, Response, Router } from "express";
 import { AttendanceRequestController } from "./attendance-request.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
   attendanceRequestDateFilterSchema,
@@ -10,55 +8,84 @@ import {
   createAttendanceRequestSchema,
   rejectAttendanceRequestSchema,
 } from "./attendance-request.validator";
+import { requireActionPermission } from "../../middlewares/action-permission.middleware";
+import { PermissionService } from "../permissions/permission.service";
+import { AppError } from "../../shared/utils/app-error";
 
 const router = Router();
 
 router.use(authMiddleware);
 
+const requireAttendanceDecisionPermission = async (
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const permission =
+      req.body.action === "REJECT" ? "attendance.reject" : "attendance.approve";
+    const allowed = await PermissionService.hasActionPermission({
+      appUserId: req.user.appUserId,
+      legacyRole: req.user.role,
+      permission,
+    });
+
+    if (!allowed) {
+      return next(
+        new AppError(`Forbidden: ${permission} permission is required`, 403),
+      );
+    }
+
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+};
+
 router.post(
   "/",
-  allowRoles(Role.USER),
+  requireActionPermission("attendance.view_own"),
   validate(createAttendanceRequestSchema),
   AttendanceRequestController.create,
 );
 
 router.get(
   "/my",
-  allowRoles(Role.USER),
+  requireActionPermission("attendance.view_own"),
   validate(attendanceRequestDateFilterSchema),
   AttendanceRequestController.myRequests,
 );
 
 router.get(
   "/pending",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.USER),
+  requireActionPermission("attendance.view_all"),
   validate(attendanceRequestDateFilterSchema),
   AttendanceRequestController.pendingRequests,
 );
 
 router.patch(
   "/decision",
-  allowRoles(Role.SUPER_ADMIN),
   validate(attendanceRequestDecisionSchema),
+  requireAttendanceDecisionPermission,
   AttendanceRequestController.decision,
 );
 
 router.patch(
   "/:id/approve",
-  allowRoles(Role.SUPER_ADMIN),
+  requireActionPermission("attendance.approve"),
   AttendanceRequestController.approve,
 );
 
 router.patch(
   "/:id/reject",
-  allowRoles(Role.SUPER_ADMIN),
+  requireActionPermission("attendance.reject"),
   validate(rejectAttendanceRequestSchema),
   AttendanceRequestController.reject,
 );
 
 router.delete(
   "/:id",
-  allowRoles(Role.USER),
+  requireActionPermission("attendance.view_own"),
   AttendanceRequestController.deleteOwn,
 );
 

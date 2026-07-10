@@ -20,6 +20,37 @@ const ensureEmployeeAccess = (targetRole: Role, currentRole: Role) => {
   }
 };
 
+type LedgerAuthUser = {
+  id: string;
+  role: Role;
+};
+
+const parseEmployeeIds = (value: unknown) => {
+  if (Array.isArray(value)) {
+    return Array.from(
+      new Set(
+        value
+          .flatMap((item) => String(item).split(","))
+          .map((item) => item.trim())
+          .filter(Boolean),
+      ),
+    );
+  }
+
+  if (typeof value !== "string") {
+    return [];
+  }
+
+  return Array.from(
+    new Set(
+      value
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
+};
+
 const roundMoney = (amount: number) => Math.round(amount * 100) / 100;
 
 const getPayrollRoundingAdjustment = (params: {
@@ -435,7 +466,7 @@ export class LedgerService {
     credit: number;
     date: string;
     reason: string;
-    currentRole: Role;
+    authUser: LedgerAuthUser;
     actingUserId?: string | null;
   }) {
     const employee = await LedgerRepository.findEmployee(params.employeeId);
@@ -444,7 +475,11 @@ export class LedgerService {
       throw new Error("Employee not found");
     }
 
-    ensureEmployeeAccess(employee.role, params.currentRole);
+    if (params.authUser.role === Role.USER && employee.id !== params.authUser.id) {
+      throw new Error("You can adjust only your own ledger");
+    }
+
+    ensureEmployeeAccess(employee.role, params.authUser.role);
 
     const date = new Date(`${params.date}T00:00:00.000Z`);
 
@@ -745,24 +780,51 @@ export class LedgerService {
 
   static async list(query: any, authUser: { id: string; role: Role }) {
     const { limit, cursor } = getCursorPagination(query);
+    const requestedEmployeeIds = parseEmployeeIds(query.employeeIds);
+    const requestedEmployeeId =
+      requestedEmployeeIds.length > 0 ? undefined : query.employeeId;
     const { employeeWhere } = resolveEmployeeScope({
       authUser,
-      employeeId: query.employeeId,
+      employeeId: requestedEmployeeId,
     });
+    const scopedEmployeeWhere =
+      requestedEmployeeIds.length > 0
+        ? {
+            ...employeeWhere,
+            id: {
+              in:
+                authUser.role === Role.USER
+                  ? requestedEmployeeIds.filter((id) => id === authUser.id)
+                  : requestedEmployeeIds,
+            },
+          }
+        : employeeWhere;
     const includeSummary = query.includeSummary === "true";
     const directEmployeeId =
-      authUser.role === Role.USER
+      requestedEmployeeIds.length > 0
+        ? undefined
+        : authUser.role === Role.USER
         ? authUser.id
         : query.employeeId && query.employeeId !== "all"
           ? query.employeeId
           : undefined;
+
+    if (authUser.role === Role.USER && requestedEmployeeIds.length > 0) {
+      const hasForbiddenEmployee = requestedEmployeeIds.some(
+        (id) => id !== authUser.id,
+      );
+
+      if (hasForbiddenEmployee) {
+        throw new Error("You can access only your own ledger");
+      }
+    }
 
     const [entries, summary] = await Promise.all([
       LedgerRepository.listAll({
         take: limit + 1,
         ...(cursor && { cursor }),
         employeeId: directEmployeeId,
-        employeeWhere,
+        employeeWhere: scopedEmployeeWhere,
         payrollId: query.payrollId,
         type: query.type,
         from: query.from,
@@ -771,7 +833,7 @@ export class LedgerService {
       }),
       includeSummary
         ? LedgerRepository.getActiveStatementSummary({
-            employeeWhere,
+            employeeWhere: scopedEmployeeWhere,
             from: query.from,
             to: query.to,
             dateMode: query.dateMode === "cycle" ? "cycle" : "entry",
@@ -807,11 +869,13 @@ export class LedgerService {
     return enrichedEntry;
   }
 
-  static async myLedger(employeeId: string, query: any) {
+  static async myLedger(authUser: LedgerAuthUser, query: any) {
     const { page, limit, skip, take } = getPagination(query);
+    const employeeId = authUser.id;
     const cacheKey = CacheService.buildKey(
       LEDGER_READ_CACHE_PREFIX,
       "my",
+      authUser.role,
       employeeId,
       query.from ?? "all",
       query.to ?? "all",
@@ -851,7 +915,7 @@ export class LedgerService {
 
   static async employeeLedger(
     employeeId: string,
-    currentRole: Role,
+    authUser: { id: string; role: Role },
     query: any,
   ) {
     const employee = await LedgerRepository.findEmployee(employeeId);
@@ -860,12 +924,18 @@ export class LedgerService {
       throw new Error("Employee not found");
     }
 
-    ensureEmployeeAccess(employee.role, currentRole);
+    if (authUser.role === Role.USER && employeeId !== authUser.id) {
+      throw new Error("You can access only your own ledger");
+    }
+
+    ensureEmployeeAccess(employee.role, authUser.role);
 
     const { page, limit, skip, take } = getPagination(query);
     const cacheKey = CacheService.buildKey(
       LEDGER_READ_CACHE_PREFIX,
       "employee",
+      authUser.role,
+      authUser.id,
       employeeId,
       query.from ?? "all",
       query.to ?? "all",
@@ -903,14 +973,22 @@ export class LedgerService {
     return result;
   }
 
-  static async payrollLedger(payrollId: string, currentRole: Role, query: any) {
+  static async payrollLedger(
+    payrollId: string,
+    authUser: { id: string; role: Role },
+    query: any,
+  ) {
     const payroll = await LedgerRepository.findPayroll(payrollId);
 
     if (!payroll) {
       throw new Error("Payroll not found");
     }
 
-    ensureEmployeeAccess(payroll.employee.role, currentRole);
+    if (authUser.role === Role.USER && payroll.employee.id !== authUser.id) {
+      throw new Error("You can access only your own payroll ledger");
+    }
+
+    ensureEmployeeAccess(payroll.employee.role, authUser.role);
 
     const { page, limit, skip, take } = getPagination(query);
     const [entries, total] = await Promise.all([

@@ -43,7 +43,7 @@ export class AdvanceController {
     try {
       const result = await AdvanceService.deductionPreview(
         req.body,
-        req.user.role,
+        req.user,
       );
 
       res.json({
@@ -60,7 +60,7 @@ export class AdvanceController {
     try {
       const result = await AdvanceService.createAdvance(
         req.body,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
       await AuditLogService.log({
@@ -74,6 +74,31 @@ export class AdvanceController {
         message: "Advance created successfully",
         data: result,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async bulkCreate(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await AdvanceService.bulkCreateAdvances(
+        req.body.records,
+        req.user,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "CREATE",
+        module: "ADVANCE",
+        newData: {
+          batch: true,
+          summary: result.summary,
+          results: result.results,
+        },
+      });
+
+      res.status(207).json(result);
     } catch (error) {
       next(error);
     }
@@ -99,7 +124,10 @@ export class AdvanceController {
 
   static async my(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await AdvanceService.myAdvances(req.user.id, req.query);
+      const result = await AdvanceService.myAdvances(
+        req.user.employeeId,
+        req.query,
+      );
 
       res.json({
         success: true,
@@ -141,7 +169,7 @@ export class AdvanceController {
     try {
       const result = await AdvanceService.listByEmployee(
         req.params.employeeId,
-        req.user.role,
+        req.user,
         req.query,
       );
 
@@ -166,7 +194,7 @@ export class AdvanceController {
         req.params.employeeId,
         req.query.cycleStartDate,
         req.query.cycleEndDate,
-        req.user.role,
+        req.user,
       );
 
       res.json({
@@ -189,7 +217,7 @@ export class AdvanceController {
         req.params.employeeId,
         req.query.periodStart,
         req.query.periodEnd,
-        req.user.role,
+        req.user,
       );
 
       res.json({
@@ -210,7 +238,7 @@ export class AdvanceController {
     try {
       const result = await AdvanceService.upsertManualDeduction(
         req.body,
-        req.user.role,
+        req.user,
         req.user.id,
         actingUserId(req),
       );
@@ -232,6 +260,37 @@ export class AdvanceController {
     }
   }
 
+  static async bulkUpsertManualDeductions(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await AdvanceService.bulkUpsertManualDeductions(
+        req.body.records,
+        req.user,
+        req.user.id,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "UPDATE",
+        module: "ADVANCE",
+        newData: {
+          batch: true,
+          manualDeductions: true,
+          summary: result.summary,
+          results: result.results,
+        },
+      });
+
+      res.status(207).json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async deleteManualDeduction(
     req: Request<ManualDeductionParams>,
     res: Response,
@@ -240,7 +299,7 @@ export class AdvanceController {
     try {
       const result = await AdvanceService.deleteManualDeduction(
         req.params.id,
-        req.user.role,
+        req.user,
       );
 
       await AuditLogService.log({
@@ -271,7 +330,7 @@ export class AdvanceController {
       const result = await AdvanceService.updateAdvance(
         req.params.id,
         req.body,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
       await AuditLogService.log({
@@ -301,7 +360,7 @@ export class AdvanceController {
     try {
       const result = await AdvanceService.deleteAdvance(
         req.params.id,
-        req.user.role,
+        req.user,
         req.body.reason,
       );
       await AuditLogService.log({
@@ -331,7 +390,7 @@ export class AdvanceController {
     try {
       const result = await AdvanceService.approveAdvance(
         req.params.id,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
 
@@ -353,6 +412,33 @@ export class AdvanceController {
     }
   }
 
+  static async bulkApprove(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await AdvanceService.bulkDecideAdvances(
+        "approve",
+        req.body.records,
+        req.user,
+        req.body.reason,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "APPROVE",
+        module: "ADVANCE",
+        newData: {
+          batch: true,
+          summary: result.summary,
+          results: result.results,
+        },
+      });
+
+      res.status(207).json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async reject(
     req: Request<AdvanceParams>,
     res: Response,
@@ -361,7 +447,7 @@ export class AdvanceController {
     try {
       const result = await AdvanceService.rejectAdvance(
         req.params.id,
-        req.user.role,
+        req.user,
         req.body.reason,
         actingUserId(req),
       );
@@ -379,6 +465,34 @@ export class AdvanceController {
         message: "Advance rejected successfully",
         data: result,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async bulkReject(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await AdvanceService.bulkDecideAdvances(
+        "reject",
+        req.body.records,
+        req.user,
+        req.body.reason,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "REJECT",
+        module: "ADVANCE",
+        newData: {
+          batch: true,
+          reason: req.body.reason,
+          summary: result.summary,
+          results: result.results,
+        },
+      });
+
+      res.status(207).json(result);
     } catch (error) {
       next(error);
     }

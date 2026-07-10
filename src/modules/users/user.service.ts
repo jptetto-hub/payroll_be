@@ -17,21 +17,66 @@ const ensureNoMissing = (requested: string[], found: string[], label: string) =>
   }
 };
 
+type UserActor = {
+  appUserId?: string | null;
+  role: Role;
+};
+
+const assertSuperAdmin = (actor: UserActor) => {
+  if (actor.role !== Role.SUPER_ADMIN) {
+    throw new AppError("Only SUPER_ADMIN can manage application users", 403);
+  }
+};
+
 const assertCanManageTarget = (target: { legacyRole: Role; id: string }, actor: {
   appUserId?: string | null;
   role: Role;
 }) => {
-  if (actor.role !== Role.SUPER_ADMIN) {
-    throw new AppError("Only SUPER_ADMIN can manage application users", 403);
-  }
+  assertSuperAdmin(actor);
 
   if (target.legacyRole === Role.SUPER_ADMIN && actor.appUserId === target.id) {
     return;
   }
 };
 
+
+type UserBatchResult = {
+  userId: string | null;
+  employeeId?: string | null;
+  employeeCode?: string | null;
+  employeeName?: string | null;
+  name?: string | null;
+  phone?: string | null;
+  status: "SUCCESS" | "SKIPPED" | "FAILED";
+  message: string;
+};
+
+const buildUserBatchResult = (
+  user: Awaited<ReturnType<typeof UserRepository.findById>> | null,
+  status: UserBatchResult["status"],
+  message: string,
+): UserBatchResult => ({
+  userId: user?.id ?? null,
+  employeeId: user?.employeeId ?? null,
+  employeeCode: user?.employee?.employeeCode ?? user?.phone ?? null,
+  employeeName: user?.employee?.name ?? user?.name ?? null,
+  name: user?.name ?? null,
+  phone: user?.phone ?? null,
+  status,
+  message,
+});
+
+const buildUserBatchSummary = (totalSelected: number, results: UserBatchResult[]) => ({
+  totalSelected,
+  processed: results.filter((item) => item.status === "SUCCESS").length,
+  skipped: results.filter((item) => item.status === "SKIPPED").length,
+  failed: results.filter((item) => item.status === "FAILED").length,
+});
+
 export class UserService {
-  static async list(query: any) {
+  static async list(query: any, actor: UserActor) {
+    assertSuperAdmin(actor);
+
     const { page, limit, skip, take } = getPagination(query);
     const [users, total] = await UserRepository.list({
       search: query.search,
@@ -48,7 +93,11 @@ export class UserService {
     };
   }
 
-  static async getById(id: string) {
+  static async getById(id: string, actor?: UserActor) {
+    if (actor) {
+      assertSuperAdmin(actor);
+    }
+
     const user = await UserRepository.findById(id);
 
     if (!user) {
@@ -58,16 +107,21 @@ export class UserService {
     return user;
   }
 
-  static async create(data: {
-    name: string;
-    phone: string;
-    email?: string | null;
-    password: string;
-    employeeId?: string | null;
-    legacyRole: Role;
-    roleCodes?: string[];
-    permissionKeys?: string[];
-  }) {
+  static async create(
+    data: {
+      name: string;
+      phone: string;
+      email?: string | null;
+      password: string;
+      employeeId?: string | null;
+      legacyRole: Role;
+      roleCodes?: string[];
+      permissionKeys?: string[];
+    },
+    actor: UserActor,
+  ) {
+    assertSuperAdmin(actor);
+
     const existingPhone = await UserRepository.findByPhone(data.phone);
 
     if (existingPhone) {
@@ -198,6 +252,123 @@ export class UserService {
     actor: { appUserId?: string | null; role: Role },
   ) {
     return this.update(id, { status }, actor);
+  }
+
+  static async bulkUpdateStatus(
+    userIds: string[],
+    status: UserStatus,
+    actor: { appUserId?: string | null; role: Role },
+  ) {
+    assertSuperAdmin(actor);
+
+    const uniqueIds = [...new Set(userIds)];
+    const results: UserBatchResult[] = [];
+
+    for (const userId of uniqueIds) {
+      try {
+        const existing = await UserRepository.findById(userId);
+
+        if (!existing) {
+          results.push({
+            userId,
+            employeeCode: null,
+            employeeName: null,
+            status: "FAILED",
+            message: "User not found",
+          });
+          continue;
+        }
+
+        if (actor.appUserId === userId && status !== UserStatus.ACTIVE) {
+          results.push(buildUserBatchResult(existing, "SKIPPED", "You cannot deactivate or suspend your own account"));
+          continue;
+        }
+
+        if (existing.status === status) {
+          results.push(buildUserBatchResult(existing, "SKIPPED", `User is already ${status}`));
+          continue;
+        }
+
+        const updated = await this.updateStatus(userId, status, actor);
+        results.push(buildUserBatchResult(updated, "SUCCESS", `Status changed to ${status}`));
+      } catch (error) {
+        const existing = await UserRepository.findById(userId).catch(() => null);
+        results.push(
+          buildUserBatchResult(
+            existing,
+            "FAILED",
+            error instanceof Error ? error.message : "Failed to update user status",
+          ),
+        );
+      }
+    }
+
+    return {
+      success: true,
+      message: "Bulk user status processed",
+      summary: buildUserBatchSummary(uniqueIds.length, results),
+      results,
+    };
+  }
+
+  static async bulkAssignRoles(
+    userIds: string[],
+    roleCodes: string[],
+    actor: { appUserId?: string | null; role: Role },
+  ) {
+    assertSuperAdmin(actor);
+
+    const uniqueIds = [...new Set(userIds)];
+    const uniqueRoleCodes = [...new Set(roleCodes)];
+    const roles = await UserRepository.rolesByCodes(uniqueRoleCodes);
+
+    ensureNoMissing(uniqueRoleCodes, roles.map((role) => role.code), "Role");
+
+    const results: UserBatchResult[] = [];
+
+    for (const userId of uniqueIds) {
+      try {
+        const existing = await UserRepository.findById(userId);
+
+        if (!existing) {
+          results.push({
+            userId,
+            employeeCode: null,
+            employeeName: null,
+            status: "FAILED",
+            message: "User not found",
+          });
+          continue;
+        }
+
+        if (
+          existing.legacyRole === Role.SUPER_ADMIN &&
+          !uniqueRoleCodes.includes(Role.SUPER_ADMIN)
+        ) {
+          results.push(buildUserBatchResult(existing, "SKIPPED", "SUPER_ADMIN role assignment cannot be removed here"));
+          continue;
+        }
+
+        const updated = await this.assignRoles(userId, uniqueRoleCodes, actor);
+        results.push(buildUserBatchResult(updated, "SUCCESS", "Roles updated successfully"));
+      } catch (error) {
+        const existing = await UserRepository.findById(userId).catch(() => null);
+        results.push(
+          buildUserBatchResult(
+            existing,
+            "FAILED",
+            error instanceof Error ? error.message : "Failed to assign roles",
+          ),
+        );
+      }
+    }
+
+    return {
+      success: true,
+      message: "Bulk user roles processed",
+      summary: buildUserBatchSummary(uniqueIds.length, results),
+      results,
+    };
   }
 
   static async resetPassword(id: string, password: string, actor: {

@@ -17,7 +17,7 @@ const auditActor = (req: Request) => ({
 export class RoleController {
   static async list(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await RoleService.list(req.query);
+      const result = await RoleService.list(req.query, req.user);
 
       res.json({
         success: true,
@@ -31,7 +31,7 @@ export class RoleController {
 
   static async permissions(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await RoleService.permissions(req.query);
+      const result = await RoleService.permissions(req.query, req.user);
 
       res.json({
         success: true,
@@ -49,7 +49,7 @@ export class RoleController {
     next: NextFunction,
   ) {
     try {
-      const result = await RoleService.getById(req.params.id);
+      const result = await RoleService.getById(req.params.id, req.user);
 
       res.json({
         success: true,
@@ -63,7 +63,7 @@ export class RoleController {
 
   static async create(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await RoleService.create(req.body);
+      const result = await RoleService.create(req.body, req.user);
 
       await AuditLogService.log({
         ...auditActor(req),
@@ -89,7 +89,7 @@ export class RoleController {
     next: NextFunction,
   ) {
     try {
-      const result = await RoleService.update(req.params.id, req.body);
+      const result = await RoleService.update(req.params.id, req.body, req.user);
 
       await AuditLogService.log({
         ...auditActor(req),
@@ -118,6 +118,7 @@ export class RoleController {
       const result = await RoleService.updatePermissions(
         req.params.id,
         req.body.permissionKeys,
+        req.user,
       );
 
       await AuditLogService.log({

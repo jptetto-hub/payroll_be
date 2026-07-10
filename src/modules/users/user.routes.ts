@@ -1,7 +1,5 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 import { sensitiveActionRateLimiter } from "../../middlewares/rateLimit.middleware";
 import { validate } from "../../middlewares/validate.middleware";
@@ -13,11 +11,13 @@ import {
   resetUserPasswordSchema,
   updateUserSchema,
   updateUserStatusSchema,
+  bulkUpdateUserStatusSchema,
+  bulkAssignUserRolesSchema,
 } from "./user.validator";
 
 const router = Router();
 
-router.use(authMiddleware, allowRoles(Role.SUPER_ADMIN));
+router.use(authMiddleware);
 
 router.get("/", requireActionPermission("user.view"), UserController.list);
 
@@ -27,6 +27,22 @@ router.post(
   sensitiveActionRateLimiter,
   validate(createUserSchema),
   UserController.create,
+);
+
+router.patch(
+  "/bulk/status",
+  requireActionPermission("user.deactivate"),
+  sensitiveActionRateLimiter,
+  validate(bulkUpdateUserStatusSchema),
+  UserController.bulkUpdateStatus,
+);
+
+router.put(
+  "/bulk/roles",
+  requireActionPermission("role.manage"),
+  sensitiveActionRateLimiter,
+  validate(bulkAssignUserRolesSchema),
+  UserController.bulkAssignRoles,
 );
 
 router.get("/:id", requireActionPermission("user.view"), UserController.getById);

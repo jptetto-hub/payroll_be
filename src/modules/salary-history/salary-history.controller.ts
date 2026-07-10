@@ -15,6 +15,7 @@ export class SalaryHistoryController {
     try {
       const salaryHistory = await SalaryHistoryService.createSalaryHistory(
         req.body,
+        req.user,
         req.user.appUserId ?? req.user.id,
       );
 
@@ -32,6 +33,59 @@ export class SalaryHistoryController {
         success: true,
         message: "Salary history added successfully",
         data: salaryHistory,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async bulkCreate(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await SalaryHistoryService.bulkCreateSalaryHistory(
+        req.body.records,
+        req.user,
+        req.user.appUserId ?? req.user.id,
+      );
+
+      await AuditLogService.log({
+        userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
+        action: "CREATE",
+        module: "SALARY_HISTORY",
+        newData: {
+          batch: true,
+          summary: result.summary,
+          results: result.results,
+        },
+        ipAddress: req.ip,
+        skipRelationValidation: true,
+      });
+
+      res.status(207).json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async currentSummary(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const employeeIds = String(req.query.employeeIds ?? "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const result = await SalaryHistoryService.getCurrentSalarySummary(
+        employeeIds,
+        req.user,
+      );
+
+      res.json({
+        success: true,
+        message: "Current salary summary fetched successfully",
+        data: result,
       });
     } catch (error) {
       next(error);
@@ -71,7 +125,7 @@ export class SalaryHistoryController {
       const result = await SalaryHistoryService.updateSalaryHistory(
         req.params.id,
         req.body,
-        req.user.role,
+        req.user,
         req.user.appUserId ?? req.user.id,
       );
       await AuditLogService.log({
@@ -104,7 +158,7 @@ export class SalaryHistoryController {
     try {
       const result = await SalaryHistoryService.deleteSalaryHistory(
         req.params.id,
-        req.user.role,
+        req.user,
         req.body?.reason,
       );
       await AuditLogService.log({

@@ -12,6 +12,39 @@ export const generatePayrollSchema = z.object({
   }),
 });
 
+export const bulkGeneratePayrollSchema = z.object({
+  body: z.object({
+    records: z
+      .array(
+        z.object({
+          employeeId: z.string().uuid("Valid employeeId is required"),
+          periodStart: z
+            .string()
+            .regex(dateOnlyRegex, "periodStart must be YYYY-MM-DD"),
+          periodEnd: z
+            .string()
+            .regex(dateOnlyRegex, "periodEnd must be YYYY-MM-DD"),
+        }),
+      )
+      .min(1, "At least one payroll generation record is required")
+      .max(200, "A maximum of 200 payrolls can be queued at once"),
+  }),
+});
+
+export const bulkPayrollDecisionSchema = z.object({
+  body: z.object({
+    records: z
+      .array(
+        z.object({
+          payrollId: z.string().uuid("Valid payrollId is required"),
+        }),
+      )
+      .min(1, "At least one payroll record is required")
+      .max(200, "A maximum of 200 payrolls can be processed at once"),
+    reason: z.string().min(5).max(250).optional(),
+  }),
+});
+
 export const deletePayrollSchema = z.object({
   body: z.object({
     reason: z.string().max(250).optional(),

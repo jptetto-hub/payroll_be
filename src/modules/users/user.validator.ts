@@ -41,6 +41,25 @@ export const updateUserStatusSchema = z.object({
   }),
 });
 
+const bulkUserIdsSchema = z
+  .array(z.string().uuid())
+  .min(1, "Select at least one user")
+  .max(200, "Maximum 200 users can be processed at once");
+
+export const bulkUpdateUserStatusSchema = z.object({
+  body: z.object({
+    userIds: bulkUserIdsSchema,
+    status: z.nativeEnum(UserStatus),
+  }),
+});
+
+export const bulkAssignUserRolesSchema = z.object({
+  body: z.object({
+    userIds: bulkUserIdsSchema,
+    roleCodes: z.array(z.string().min(2).max(80)).min(1),
+  }),
+});
+
 export const resetUserPasswordSchema = z.object({
   body: z.object({
     password: z.string().min(6).max(72),

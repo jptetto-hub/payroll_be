@@ -113,3 +113,18 @@ export const attendanceDecisionSchema = z.object({
     version: z.number().int().min(1).optional(),
   }),
 });
+
+export const bulkAttendanceDecisionSchema = z.object({
+  body: z.object({
+    records: z
+      .array(
+        z.object({
+          attendanceId: z.string().uuid("Valid attendanceId is required"),
+          version: z.number().int().min(1).optional(),
+        }),
+      )
+      .min(1, "At least one attendance record is required")
+      .max(100, "Maximum 100 attendance records allowed at once"),
+    reason: z.string().min(5).max(250).optional(),
+  }),
+});

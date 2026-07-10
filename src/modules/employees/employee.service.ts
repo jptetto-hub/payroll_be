@@ -30,8 +30,90 @@ const invalidateEmployeeReadCaches = () => {
   ]);
 };
 
+type EmployeeAuthUser = {
+  id: string;
+  role: Role;
+};
+
+type EmployeeBatchResultStatus = "SUCCESS" | "SKIPPED" | "FAILED";
+
+type EmployeeBatchResult = {
+  id?: string;
+  employeeId?: string;
+  employeeCode?: string | null;
+  employeeName?: string | null;
+  status: EmployeeBatchResultStatus;
+  message: string;
+};
+
+const uniqueEmployeeIds = (employeeIds: string[]) =>
+  Array.from(new Set(employeeIds.map((id) => String(id).trim()).filter(Boolean)));
+
+const summarizeBatchResults = (results: EmployeeBatchResult[]) => ({
+  totalSelected: results.length,
+  processed: results.filter((result) => result.status === "SUCCESS").length,
+  skipped: results.filter((result) => result.status === "SKIPPED").length,
+  failed: results.filter((result) => result.status === "FAILED").length,
+});
+
+const normalizeEmployeeIdsQuery = (value: unknown) => {
+  if (Array.isArray(value)) {
+    return uniqueEmployeeIds(
+      value.flatMap((item) => String(item).split(",")),
+    );
+  }
+
+  if (typeof value === "string") {
+    return uniqueEmployeeIds(value.split(","));
+  }
+
+  return undefined;
+};
+
 export class EmployeeService {
-  static async createEmployee(data: any, currentUserRole: Role) {
+  private static getReadableEmployeeScope(authUser: EmployeeAuthUser) {
+    if (authUser.role === Role.USER) {
+      return {
+        visibleEmployeeId: authUser.id,
+      };
+    }
+
+    if (authUser.role === Role.ADMIN) {
+      return {
+        visibleRoles: [Role.USER],
+      };
+    }
+
+    return {};
+  }
+
+  private static ensureCanReadEmployee(
+    employee: { id: string; role: Role },
+    authUser: EmployeeAuthUser,
+  ) {
+    if (authUser.role === Role.USER && employee.id !== authUser.id) {
+      throw new Error("USER can view only own profile");
+    }
+
+    if (authUser.role === Role.ADMIN && employee.role !== Role.USER) {
+      throw new Error("ADMIN can view only USER employees");
+    }
+  }
+
+  private static ensureCanWriteEmployee(
+    employee: { id: string; role: Role },
+    authUser: EmployeeAuthUser,
+  ) {
+    if (authUser.role === Role.USER && employee.id !== authUser.id) {
+      throw new Error("USER can update only own profile");
+    }
+
+    if (authUser.role === Role.ADMIN && employee.role !== Role.USER) {
+      throw new Error("ADMIN can update only USER employees");
+    }
+  }
+
+  static async createEmployee(data: any, authUser: EmployeeAuthUser) {
     const existingPhone = await EmployeeRepository.findByPhone(data.phone);
 
     if (existingPhone) {
@@ -47,17 +129,10 @@ export class EmployeeService {
     }
 
     if (
-      currentUserRole === Role.ADMIN &&
-      (data.role === Role.ADMIN || data.role === Role.SUPER_ADMIN)
+      data.role !== Role.USER &&
+      authUser.role !== Role.SUPER_ADMIN
     ) {
-      throw new Error("ADMIN can create only USER employees");
-    }
-
-    if (
-      data.role === Role.SUPER_ADMIN &&
-      currentUserRole !== Role.SUPER_ADMIN
-    ) {
-      throw new Error("Only SUPER_ADMIN can create SUPER_ADMIN");
+      throw new Error("Only SUPER_ADMIN can create elevated employee roles");
     }
 
     const count = await EmployeeRepository.countEmployees();
@@ -78,15 +153,19 @@ export class EmployeeService {
     return employee;
   }
 
-  static async listEmployees(query: any) {
+  static async listEmployees(query: any, authUser: EmployeeAuthUser) {
     const { page, limit, skip, take } = getPagination(query);
+    const scope = this.getReadableEmployeeScope(authUser);
     const cacheKey = CacheService.buildKey(
       EMPLOYEE_LIST_CACHE_PREFIX,
+      authUser.role,
+      authUser.id,
       query.search?.trim().toLowerCase() || "all",
       query.status || "all",
       query.role || "all",
       query.salaryType || "all",
       query.department?.trim().toLowerCase() || "all",
+      normalizeEmployeeIdsQuery(query.employeeIds)?.join(",") || "all",
       page,
       limit,
     );
@@ -100,6 +179,8 @@ export class EmployeeService {
       search: query.search,
       status: query.status,
       role: query.role,
+      employeeIds: normalizeEmployeeIdsQuery(query.employeeIds),
+      ...scope,
       salaryType: query.salaryType,
       department: query.department,
       skip,
@@ -116,14 +197,29 @@ export class EmployeeService {
     return result;
   }
 
-  static async employeeOptions(query: any) {
+  static async employeeOptions(query: any, authUser: EmployeeAuthUser) {
     const search = String(query.search ?? query.q ?? "")
       .trim()
       .replace(/\s+/g, " ");
     const limit = Math.min(Math.max(Number(query.limit || 20), 1), 50);
+    const status =
+      query.status === "ALL" || query.status === ""
+        ? null
+        : query.status === EmployeeStatus.ACTIVE ||
+            query.status === EmployeeStatus.INACTIVE
+          ? query.status
+          : undefined;
+    const department = String(query.department ?? "").trim();
+    const designation = String(query.designation ?? "").trim();
+    const scope = this.getReadableEmployeeScope(authUser);
     const key = CacheService.buildKey(
       EMPLOYEE_OPTIONS_CACHE_PREFIX,
+      authUser.role,
+      authUser.id,
       search.toLowerCase() || "all",
+      department.toLowerCase() || "all",
+      designation.toLowerCase() || "all",
+      status === null ? "ALL" : status || "ACTIVE",
       limit,
     );
     const cached = await CacheService.get<any[]>(key);
@@ -135,6 +231,10 @@ export class EmployeeService {
     const employees = await EmployeeRepository.options({
       search,
       limit,
+      department: department || undefined,
+      designation: designation || undefined,
+      status,
+      ...scope,
     });
 
     const options = employees.map((employee) => ({
@@ -145,6 +245,9 @@ export class EmployeeService {
       salaryType: employee.salaryType,
       status: employee.status,
       role: employee.role,
+      department: employee.department,
+      designation: employee.designation,
+      joiningDate: employee.joiningDate,
     }));
 
     void CacheService.set(key, options, EMPLOYEE_OPTIONS_CACHE_TTL);
@@ -159,13 +262,14 @@ export class EmployeeService {
       role: Role;
     },
   ) {
-    if (authUser?.role === Role.USER && authUser.id !== id) {
-      throw new Error("USER can view only own profile");
-    }
     const cacheKey = CacheService.buildKey(EMPLOYEE_DETAIL_CACHE_PREFIX, id);
     const cached = await CacheService.get<any>(cacheKey);
 
     if (cached) {
+      if (authUser) {
+        this.ensureCanReadEmployee(cached, authUser);
+      }
+
       return cached;
     }
 
@@ -175,17 +279,23 @@ export class EmployeeService {
       throw new Error("Employee not found");
     }
 
+    if (authUser) {
+      this.ensureCanReadEmployee(employee, authUser);
+    }
+
     void CacheService.set(cacheKey, employee, EMPLOYEE_DETAIL_CACHE_TTL);
 
     return employee;
   }
 
-  static async updateEmployee(id: string, data: any, currentUserRole: Role) {
+  static async updateEmployee(
+    id: string,
+    data: any,
+    authUser: EmployeeAuthUser,
+  ) {
     const employee = await this.getEmployeeById(id);
 
-    if (currentUserRole === Role.ADMIN && employee.role === Role.SUPER_ADMIN) {
-      throw new Error("ADMIN cannot update SUPER_ADMIN employee");
-    }
+    this.ensureCanWriteEmployee(employee, authUser);
 
     if (data.phone) {
       const existingPhone = await EmployeeRepository.findByPhone(data.phone);
@@ -217,20 +327,11 @@ export class EmployeeService {
   static async updateStatus(
     id: string,
     status: EmployeeStatus,
-    currentUserRole: Role,
+    authUser: EmployeeAuthUser,
   ) {
     const employee = await this.getEmployeeById(id);
 
-    if (currentUserRole === Role.ADMIN && employee.role !== Role.USER) {
-      throw new Error("ADMIN can update status only for USER employees");
-    }
-
-    if (
-      employee.role === Role.SUPER_ADMIN &&
-      currentUserRole !== Role.SUPER_ADMIN
-    ) {
-      throw new Error("Only SUPER_ADMIN can update SUPER_ADMIN status");
-    }
+    this.ensureCanWriteEmployee(employee, authUser);
 
     const updatedEmployee = await EmployeeRepository.updateStatus(id, status);
 
@@ -239,10 +340,194 @@ export class EmployeeService {
     return updatedEmployee;
   }
 
-  static async updateRole(id: string, role: Role, currentUserRole: Role) {
+
+  static async bulkUpdateStatus(
+    employeeIds: string[],
+    status: EmployeeStatus,
+    authUser: EmployeeAuthUser,
+  ) {
+    const requestedEmployeeIds = uniqueEmployeeIds(employeeIds);
+    const employees = await EmployeeRepository.findManyByIds(requestedEmployeeIds);
+    const employeeMap = new Map(employees.map((employee) => [employee.id, employee]));
+    const results: EmployeeBatchResult[] = [];
+
+    for (const employeeId of requestedEmployeeIds) {
+      const employee = employeeMap.get(employeeId);
+
+      if (!employee) {
+        results.push({
+          id: employeeId,
+          employeeId,
+          status: "FAILED",
+          message: "Employee not found",
+        });
+        continue;
+      }
+
+      try {
+        this.ensureCanWriteEmployee(employee, authUser);
+
+        if (employee.role === Role.SUPER_ADMIN && status === EmployeeStatus.INACTIVE) {
+          results.push({
+            id: employee.id,
+            employeeId: employee.id,
+            employeeCode: employee.employeeCode,
+            employeeName: employee.name,
+            status: "SKIPPED",
+            message: "SUPER_ADMIN employee cannot be deactivated in bulk",
+          });
+          continue;
+        }
+
+        if (employee.id === authUser.id && status === EmployeeStatus.INACTIVE) {
+          results.push({
+            id: employee.id,
+            employeeId: employee.id,
+            employeeCode: employee.employeeCode,
+            employeeName: employee.name,
+            status: "SKIPPED",
+            message: "You cannot deactivate your own employee profile in bulk",
+          });
+          continue;
+        }
+
+        if (employee.status === status) {
+          results.push({
+            id: employee.id,
+            employeeId: employee.id,
+            employeeCode: employee.employeeCode,
+            employeeName: employee.name,
+            status: "SKIPPED",
+            message: `Employee is already ${status}`,
+          });
+          continue;
+        }
+
+        const updatedEmployee = await EmployeeRepository.updateStatus(employee.id, status);
+
+        results.push({
+          id: updatedEmployee.id,
+          employeeId: updatedEmployee.id,
+          employeeCode: updatedEmployee.employeeCode,
+          employeeName: updatedEmployee.name,
+          status: "SUCCESS",
+          message: `Employee ${status === EmployeeStatus.ACTIVE ? "activated" : "deactivated"} successfully`,
+        });
+      } catch (error) {
+        results.push({
+          id: employee.id,
+          employeeId: employee.id,
+          employeeCode: employee.employeeCode,
+          employeeName: employee.name,
+          status: "FAILED",
+          message: error instanceof Error ? error.message : "Unable to update employee status",
+        });
+      }
+    }
+
+    invalidateEmployeeReadCaches();
+
+    return {
+      success: true,
+      message: "Bulk employee status update processed",
+      summary: summarizeBatchResults(results),
+      results,
+    };
+  }
+
+  static async bulkUpdateWorkInfo(
+    data: {
+      employeeIds: string[];
+      department?: string;
+      designation?: string;
+    },
+    authUser: EmployeeAuthUser,
+  ) {
+    const requestedEmployeeIds = uniqueEmployeeIds(data.employeeIds);
+    const department = data.department?.trim();
+    const designation = data.designation?.trim();
+
+    if (!department && !designation) {
+      throw new Error("Department or designation is required");
+    }
+
+    const employees = await EmployeeRepository.findManyByIds(requestedEmployeeIds);
+    const employeeMap = new Map(employees.map((employee) => [employee.id, employee]));
+    const results: EmployeeBatchResult[] = [];
+
+    for (const employeeId of requestedEmployeeIds) {
+      const employee = employeeMap.get(employeeId);
+
+      if (!employee) {
+        results.push({
+          id: employeeId,
+          employeeId,
+          status: "FAILED",
+          message: "Employee not found",
+        });
+        continue;
+      }
+
+      try {
+        this.ensureCanWriteEmployee(employee, authUser);
+
+        const nextDepartment = department || employee.department;
+        const nextDesignation = designation || employee.designation;
+
+        if (
+          nextDepartment === employee.department &&
+          nextDesignation === employee.designation
+        ) {
+          results.push({
+            id: employee.id,
+            employeeId: employee.id,
+            employeeCode: employee.employeeCode,
+            employeeName: employee.name,
+            status: "SKIPPED",
+            message: "Department and designation are already up to date",
+          });
+          continue;
+        }
+
+        const updatedEmployee = await EmployeeRepository.update(employee.id, {
+          ...(department && { department }),
+          ...(designation && { designation }),
+        });
+
+        results.push({
+          id: updatedEmployee.id,
+          employeeId: updatedEmployee.id,
+          employeeCode: updatedEmployee.employeeCode,
+          employeeName: updatedEmployee.name,
+          status: "SUCCESS",
+          message: "Employee work information updated successfully",
+        });
+      } catch (error) {
+        results.push({
+          id: employee.id,
+          employeeId: employee.id,
+          employeeCode: employee.employeeCode,
+          employeeName: employee.name,
+          status: "FAILED",
+          message: error instanceof Error ? error.message : "Unable to update employee work information",
+        });
+      }
+    }
+
+    invalidateEmployeeReadCaches();
+
+    return {
+      success: true,
+      message: "Bulk employee work information update processed",
+      summary: summarizeBatchResults(results),
+      results,
+    };
+  }
+
+  static async updateRole(id: string, role: Role, authUser: EmployeeAuthUser) {
     const employee = await this.getEmployeeById(id);
 
-    if (currentUserRole !== Role.SUPER_ADMIN) {
+    if (authUser.role !== Role.SUPER_ADMIN) {
       throw new Error("Only SUPER_ADMIN can update roles");
     }
 

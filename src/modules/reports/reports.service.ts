@@ -18,22 +18,78 @@ const parseToDate = (value?: string) =>
 const MAX_REPORT_RANGE_DAYS = Number(process.env.REPORT_MAX_RANGE_DAYS || 31);
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
+const parseEmployeeIds = (value: unknown) => {
+  if (Array.isArray(value)) {
+    return Array.from(
+      new Set(
+        value
+          .flatMap((item) => String(item).split(","))
+          .map((item) => item.trim())
+          .filter(Boolean),
+      ),
+    );
+  }
+
+  if (typeof value !== "string") {
+    return [];
+  }
+
+  return Array.from(
+    new Set(
+      value
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
+};
+
 const normalizeReportQuery = (query: any, authUser: any, paginate = true) => {
+  const requestedEmployeeIds = parseEmployeeIds(query.employeeIds);
   const { employeeWhere: scopedEmployeeWhere } = resolveEmployeeScope({
     authUser,
-    employeeId: query.employeeId as string | undefined,
+    employeeId:
+      requestedEmployeeIds.length > 0
+        ? undefined
+        : (query.employeeId as string | undefined),
   });
   const role = query.role ? String(query.role) : undefined;
+
+  if (authUser.role === Role.USER && requestedEmployeeIds.length > 0) {
+    const hasForbiddenEmployee = requestedEmployeeIds.some(
+      (employeeId) => employeeId !== authUser.id,
+    );
+
+    if (hasForbiddenEmployee) {
+      throw new AppError("You can access only your own report data", 403);
+    }
+  }
+
+  const employeeSelectionWhere =
+    requestedEmployeeIds.length > 0
+      ? {
+          id: {
+            in:
+              authUser.role === Role.USER
+                ? requestedEmployeeIds.filter(
+                    (employeeId) => employeeId === authUser.id,
+                  )
+                : requestedEmployeeIds,
+          },
+        }
+      : {};
 
   if (role && !Object.values(Role).includes(role as Role)) {
     throw new AppError("Invalid employee role filter", 400);
   }
 
-  const employeeWhere = role
-    ? {
-        AND: [scopedEmployeeWhere, { role: role as Role }],
-      }
-    : scopedEmployeeWhere;
+  const employeeWhere = {
+    AND: [
+      scopedEmployeeWhere,
+      employeeSelectionWhere,
+      ...(role ? [{ role: role as Role }] : []),
+    ],
+  };
 
   let pagination;
 

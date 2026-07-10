@@ -66,3 +66,31 @@ export const updateRoleSchema = z.object({
     role: z.nativeEnum(Role),
   }),
 });
+
+
+const bulkEmployeeIdsSchema = z
+  .array(z.string().min(1))
+  .min(1, "Select at least one employee")
+  .max(200, "You can update only 200 employees per request");
+
+export const bulkUpdateStatusSchema = z.object({
+  body: z.object({
+    employeeIds: bulkEmployeeIdsSchema,
+    status: z.nativeEnum(EmployeeStatus),
+    reason: z.string().max(250).optional(),
+  }),
+});
+
+export const bulkUpdateWorkInfoSchema = z.object({
+  body: z
+    .object({
+      employeeIds: bulkEmployeeIdsSchema,
+      department: z.string().min(2).max(80).optional(),
+      designation: z.string().min(2).max(80).optional(),
+      reason: z.string().max(250).optional(),
+    })
+    .refine(
+      (value) => Boolean(value.department?.trim() || value.designation?.trim()),
+      { message: "Department or designation is required" },
+    ),
+});

@@ -115,8 +115,17 @@ export class PayslipRepository {
       where: { id },
       select: {
         id: true,
+        employeeId: true,
         payrollId: true,
         status: true,
+        employee: {
+          select: {
+            id: true,
+            role: true,
+            employeeCode: true,
+            name: true,
+          },
+        },
       },
     });
   }

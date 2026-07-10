@@ -11,11 +11,12 @@ export class EmployeeController {
     try {
       const employee = await EmployeeService.createEmployee(
         req.body,
-        req.user.role,
+        req.user,
       );
 
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "CREATE",
         module: "EMPLOYEE",
         newData: employee,
@@ -35,7 +36,7 @@ export class EmployeeController {
 
   static async list(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await EmployeeService.listEmployees(req.query);
+      const result = await EmployeeService.listEmployees(req.query, req.user);
 
       res.json({
         success: true,
@@ -50,12 +51,78 @@ export class EmployeeController {
 
   static async options(req: Request, res: Response, next: NextFunction) {
     try {
-      const employees = await EmployeeService.employeeOptions(req.query);
+      const employees = await EmployeeService.employeeOptions(
+        req.query,
+        req.user,
+      );
 
       res.json({
         success: true,
         data: employees,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+
+  static async bulkUpdateStatus(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await EmployeeService.bulkUpdateStatus(
+        req.body.employeeIds,
+        req.body.status,
+        req.user,
+      );
+
+      await AuditLogService.log({
+        userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
+        action: "UPDATE",
+        module: "EMPLOYEE_STATUS",
+        newData: {
+          employeeIds: req.body.employeeIds,
+          status: req.body.status,
+          reason: req.body.reason,
+          summary: result.summary,
+        },
+        ipAddress: req.ip,
+        skipRelationValidation: true,
+      });
+
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async bulkUpdateWorkInfo(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await EmployeeService.bulkUpdateWorkInfo(
+        {
+          employeeIds: req.body.employeeIds,
+          department: req.body.department,
+          designation: req.body.designation,
+        },
+        req.user,
+      );
+
+      await AuditLogService.log({
+        userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
+        action: "UPDATE",
+        module: "EMPLOYEE",
+        newData: {
+          employeeIds: req.body.employeeIds,
+          department: req.body.department,
+          designation: req.body.designation,
+          reason: req.body.reason,
+          summary: result.summary,
+        },
+        ipAddress: req.ip,
+        skipRelationValidation: true,
+      });
+
+      res.json(result);
     } catch (error) {
       next(error);
     }
@@ -91,10 +158,11 @@ export class EmployeeController {
       const employee = await EmployeeService.updateEmployee(
         req.params.id,
         req.body,
-        req.user.role,
+        req.user,
       );
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "UPDATE",
         module: "EMPLOYEE",
         newData: employee,
@@ -120,11 +188,12 @@ export class EmployeeController {
       const employee = await EmployeeService.updateStatus(
         req.params.id,
         req.body.status,
-        req.user.role,
+        req.user,
       );
 
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "UPDATE",
         module: "EMPLOYEE_STATUS",
         newData: {
@@ -154,11 +223,12 @@ export class EmployeeController {
       const employee = await EmployeeService.updateRole(
         req.params.id,
         req.body.role,
-        req.user.role,
+        req.user,
       );
 
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "ROLE_CHANGE",
         module: "EMPLOYEE_ROLE",
         newData: {

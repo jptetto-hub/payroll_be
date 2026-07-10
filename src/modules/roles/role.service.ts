@@ -1,3 +1,4 @@
+import { Role } from "@prisma/client";
 import { RoleRepository } from "./role.repository";
 import { AppError } from "../../shared/utils/app-error";
 import { PermissionService } from "../permissions/permission.service";
@@ -18,8 +19,20 @@ const normalizeRole = (role: any) =>
       }
     : role;
 
+type RoleActor = {
+  role: Role;
+};
+
+const assertSuperAdmin = (actor: RoleActor) => {
+  if (actor.role !== Role.SUPER_ADMIN) {
+    throw new AppError("Only SUPER_ADMIN can manage roles and permissions", 403);
+  }
+};
+
 export class RoleService {
-  static async list(query: any) {
+  static async list(query: any, actor: RoleActor) {
+    assertSuperAdmin(actor);
+
     const roles = await RoleRepository.list({
       search: query.search,
       includeInactive: query.includeInactive === "true",
@@ -28,14 +41,20 @@ export class RoleService {
     return roles.map(normalizeRole);
   }
 
-  static async permissions(query: any) {
+  static async permissions(query: any, actor: RoleActor) {
+    assertSuperAdmin(actor);
+
     return RoleRepository.permissions({
       module: query.module,
       search: query.search,
     });
   }
 
-  static async getById(id: string) {
+  static async getById(id: string, actor?: RoleActor) {
+    if (actor) {
+      assertSuperAdmin(actor);
+    }
+
     const role = await RoleRepository.findById(id);
 
     if (!role) {
@@ -45,12 +64,17 @@ export class RoleService {
     return normalizeRole(role);
   }
 
-  static async create(data: {
-    code: string;
-    name: string;
-    description?: string | null;
-    permissionKeys?: string[];
-  }) {
+  static async create(
+    data: {
+      code: string;
+      name: string;
+      description?: string | null;
+      permissionKeys?: string[];
+    },
+    actor: RoleActor,
+  ) {
+    assertSuperAdmin(actor);
+
     const existing = await RoleRepository.findByCode(data.code);
 
     if (existing) {
@@ -93,7 +117,10 @@ export class RoleService {
       description?: string | null;
       isActive?: boolean;
     },
+    actor: RoleActor,
   ) {
+    assertSuperAdmin(actor);
+
     const existing = await this.getById(id);
 
     if (existing.isSystem && data.isActive === false) {
@@ -113,7 +140,13 @@ export class RoleService {
     return normalizeRole(role);
   }
 
-  static async updatePermissions(id: string, permissionKeys: string[]) {
+  static async updatePermissions(
+    id: string,
+    permissionKeys: string[],
+    actor: RoleActor,
+  ) {
+    assertSuperAdmin(actor);
+
     const existing = await this.getById(id);
     const uniquePermissionKeys = [...new Set(permissionKeys)];
     const permissions = await RoleRepository.permissionsByKeys(uniquePermissionKeys);

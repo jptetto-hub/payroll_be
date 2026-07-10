@@ -1,8 +1,6 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { AttendanceController } from "./attendance.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 import {
@@ -13,6 +11,7 @@ import {
   bulkDeleteAttendanceSchema,
   bulkUpdateAttendanceSchema,
   attendanceDecisionSchema,
+  bulkAttendanceDecisionSchema,
 } from "./attendance.validator";
 
 const router = Router();
@@ -21,7 +20,6 @@ router.use(authMiddleware);
 
 router.post(
   "/",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("attendance.create"),
   validate(createAttendanceSchema),
   AttendanceController.create,
@@ -29,7 +27,6 @@ router.post(
 
 router.post(
   "/bulk",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("attendance.create"),
   validate(bulkAttendanceSchema),
   AttendanceController.bulk,
@@ -37,34 +34,60 @@ router.post(
 
 router.get(
   "/",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("attendance.view_all"),
   AttendanceController.list,
 );
 
 router.get(
   "/employee/:employeeId",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.USER),
+  requireActionPermission("attendance.view_all"),
   AttendanceController.listByEmployee,
 );
 
 router.get(
   "/employee/:employeeId/range",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.USER),
+  requireActionPermission("attendance.view_all"),
   validate(rangeQuerySchema),
   AttendanceController.listByRange,
 );
 
 router.patch(
   "/bulk/update",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("attendance.edit"),
   validate(bulkUpdateAttendanceSchema),
   AttendanceController.bulkUpdate,
 );
 
+router.post(
+  "/bulk/approve",
+  requireActionPermission("attendance.approve"),
+  validate(bulkAttendanceDecisionSchema),
+  AttendanceController.bulkApprove,
+);
+
+router.post(
+  "/bulk/reject",
+  requireActionPermission("attendance.reject"),
+  validate(bulkAttendanceDecisionSchema),
+  AttendanceController.bulkReject,
+);
+
+router.post(
+  "/bulk/lock",
+  requireActionPermission("attendance.lock"),
+  validate(bulkAttendanceDecisionSchema),
+  AttendanceController.bulkLock,
+);
+
+router.post(
+  "/bulk/reopen",
+  requireActionPermission("attendance.reopen"),
+  validate(bulkAttendanceDecisionSchema),
+  AttendanceController.bulkReopen,
+);
+
 router.delete(
   "/bulk/delete",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("attendance.delete"),
   validate(bulkDeleteAttendanceSchema),
   AttendanceController.bulkDelete,
@@ -72,7 +95,6 @@ router.delete(
 
 router.patch(
   "/:id",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("attendance.edit"),
   validate(updateAttendanceSchema),
   AttendanceController.update,
@@ -80,7 +102,6 @@ router.patch(
 
 router.post(
   "/:id/approve",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("attendance.approve"),
   validate(attendanceDecisionSchema),
   AttendanceController.approve,
@@ -88,7 +109,6 @@ router.post(
 
 router.post(
   "/:id/reject",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("attendance.reject"),
   validate(attendanceDecisionSchema),
   AttendanceController.reject,
@@ -96,7 +116,6 @@ router.post(
 
 router.post(
   "/:id/lock",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("attendance.lock"),
   validate(attendanceDecisionSchema),
   AttendanceController.lock,
@@ -104,7 +123,6 @@ router.post(
 
 router.post(
   "/:id/reopen",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("attendance.reopen"),
   validate(attendanceDecisionSchema),
   AttendanceController.reopen,
@@ -112,7 +130,6 @@ router.post(
 
 router.delete(
   "/:id",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("attendance.delete"),
   AttendanceController.delete,
 );

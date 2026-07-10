@@ -41,9 +41,9 @@ export class AuthController {
 
   static async me(req: Request, res: Response, next: NextFunction) {
     try {
-      const employeeId = req.user.id;
+      const employeeId = req.user.employeeId ?? req.user.id;
 
-      const result = await AuthService.getMe(employeeId);
+      const result = await AuthService.getMe(employeeId, req.user.appUserId ?? undefined);
 
       res.json({
         success: true,

@@ -104,6 +104,7 @@ export class AdvanceRepository {
     skip: number;
     take: number;
     employeeId?: string;
+    employeeIds?: string[];
     employeeWhere?: Prisma.EmployeeWhereInput;
     isSettled?: boolean;
     from?: Date;
@@ -112,7 +113,9 @@ export class AdvanceRepository {
     const where = {
       ...(params.employeeId
         ? { employeeId: params.employeeId }
-        : params.employeeWhere && { employee: params.employeeWhere }),
+        : params.employeeIds !== undefined
+          ? { employeeId: { in: params.employeeIds } }
+          : params.employeeWhere && { employee: params.employeeWhere }),
       ...(params.isSettled !== undefined && { isSettled: params.isSettled }),
       ...((params.from || params.to) && {
         date: {

@@ -1,8 +1,6 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { SettingsController } from "./settings.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
   createWorkHourSettingSchema,
@@ -12,7 +10,6 @@ import {
   updateWorkHourSettingSchema,
 } from "./settings.validator";
 import { sensitiveActionRateLimiter } from "../../middlewares/rateLimit.middleware";
-import { requireFeaturePermission } from "../../middlewares/feature-permission.middleware";
 import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 
 const router = Router();
@@ -28,24 +25,26 @@ router.get(
 
 router.get(
   "/permissions",
-  allowRoles(Role.SUPER_ADMIN),
+  requireActionPermission("permission.manage"),
   SettingsController.getRolePermissions,
 );
 
 router.put(
   "/permissions",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("permission.manage"),
   sensitiveActionRateLimiter,
   validate(updateRolePermissionsSchema),
   SettingsController.updateRolePermissions,
 );
 
-router.get("/", allowRoles(Role.SUPER_ADMIN), SettingsController.get);
+router.get(
+  "/",
+  requireActionPermission("settings.manage"),
+  SettingsController.get,
+);
 
 router.patch(
   "/timezone",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("settings.manage"),
   sensitiveActionRateLimiter,
   validate(updateOrganizationTimezoneSchema),
@@ -54,14 +53,12 @@ router.patch(
 
 router.get(
   "/work-hours",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.USER),
+  requireActionPermission("settings.manage"),
   SettingsController.listWorkHourSettings,
 );
 
 router.post(
   "/work-hours",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
-  requireFeaturePermission("SETTINGS"),
   requireActionPermission("settings.manage"),
   sensitiveActionRateLimiter,
   validate(createWorkHourSettingSchema),
@@ -70,8 +67,6 @@ router.post(
 
 router.patch(
   "/work-hours/:id",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
-  requireFeaturePermission("SETTINGS"),
   requireActionPermission("settings.manage"),
   sensitiveActionRateLimiter,
   validate(updateWorkHourSettingSchema),
@@ -80,7 +75,6 @@ router.patch(
 
 router.delete(
   "/work-hours/:id",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("settings.manage"),
   sensitiveActionRateLimiter,
   SettingsController.deleteWorkHourSetting,
@@ -88,7 +82,6 @@ router.delete(
 
 router.patch(
   "/",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("settings.manage"),
   sensitiveActionRateLimiter,
   validate(updateSettingsSchema),

@@ -15,6 +15,7 @@ export class AttendanceRequestController {
       );
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "CREATE",
         module: "ATTENDANCE_REQUEST",
         newData: result,
@@ -75,7 +76,7 @@ export class AttendanceRequestController {
     try {
       const result = await AttendanceRequestService.decisionRequests(
         req.body,
-        req.user.id,
+        req.user,
       );
 
       res.json({
@@ -99,10 +100,11 @@ export class AttendanceRequestController {
     try {
       const result = await AttendanceRequestService.approveRequest(
         req.params.id,
-        req.user.id,
+        req.user,
       );
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "APPROVE",
         module: "ATTENDANCE_REQUEST",
         newData: result,
@@ -127,11 +129,12 @@ export class AttendanceRequestController {
     try {
       const result = await AttendanceRequestService.rejectRequest(
         req.params.id,
-        req.user.id,
+        req.user,
         req.body.rejectionReason,
       );
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "REJECT",
         module: "ATTENDANCE_REQUEST",
         newData: {
@@ -163,6 +166,7 @@ export class AttendanceRequestController {
       );
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
         action: "DELETE",
         module: "ATTENDANCE_REQUEST",
         newData: {

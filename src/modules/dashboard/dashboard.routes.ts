@@ -1,43 +1,46 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { DashboardController } from "./dashboard.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { cacheForSeconds } from "../../middlewares/cacheHeaders.middleware";
+import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 
 const router = Router();
 
+router.use(authMiddleware);
+
 router.post(
   "/summary/refresh",
-  authMiddleware,
-  allowRoles(Role.SUPER_ADMIN),
+  requireActionPermission("dashboard.view"),
   DashboardController.refreshSummary,
 );
 router.get(
   "/summary",
-  authMiddleware,
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.USER),
+  requireActionPermission("dashboard.view"),
   cacheForSeconds(30),
   DashboardController.summary,
 );
 router.get(
   "/recent-payroll",
-  authMiddleware,
+  requireActionPermission("dashboard.view"),
   cacheForSeconds(30),
   DashboardController.recentPayroll,
 );
 router.get(
   "/recent-activities",
-  authMiddleware,
+  requireActionPermission("dashboard.view"),
   cacheForSeconds(30),
   DashboardController.recentActivities,
 );
 router.get(
   "/analytics",
-  authMiddleware,
+  requireActionPermission("dashboard.view"),
   cacheForSeconds(60),
   DashboardController.analytics,
 );
-router.get("/", authMiddleware, DashboardController.summary);
+router.get(
+  "/",
+  requireActionPermission("dashboard.view"),
+  DashboardController.summary,
+);
 
 export default router;

@@ -220,7 +220,7 @@ async function testRoleSecurity(userToken, adminToken, superAdminToken) {
   }
 
   if (superAdminToken) {
-    const res = await request("GET", "/api/test/super-admin-test", {
+    const res = await request("GET", "/api/users", {
       token: superAdminToken,
     });
     expectStatus("SUPER_ADMIN privileged route access", res, [200]);

@@ -1,7 +1,5 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 import { sensitiveActionRateLimiter } from "../../middlewares/rateLimit.middleware";
 import { validate } from "../../middlewares/validate.middleware";
@@ -14,7 +12,7 @@ import {
 
 const router = Router();
 
-router.use(authMiddleware, allowRoles(Role.SUPER_ADMIN));
+router.use(authMiddleware);
 
 router.get("/", requireActionPermission("role.manage"), RoleController.list);
 

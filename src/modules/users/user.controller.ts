@@ -17,7 +17,7 @@ const auditActor = (req: Request) => ({
 export class UserController {
   static async list(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await UserService.list(req.query);
+      const result = await UserService.list(req.query, req.user);
 
       res.json({
         success: true,
@@ -36,7 +36,7 @@ export class UserController {
     next: NextFunction,
   ) {
     try {
-      const result = await UserService.getById(req.params.id);
+      const result = await UserService.getById(req.params.id, req.user);
 
       res.json({
         success: true,
@@ -50,7 +50,7 @@ export class UserController {
 
   static async create(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await UserService.create(req.body);
+      const result = await UserService.create(req.body, req.user);
 
       await AuditLogService.log({
         ...auditActor(req),
@@ -121,6 +121,56 @@ export class UserController {
         message: "User status updated successfully",
         data: result,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async bulkUpdateStatus(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await UserService.bulkUpdateStatus(
+        req.body.userIds,
+        req.body.status,
+        req.user,
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "STATUS_CHANGE",
+        module: "USERS",
+        newData: {
+          status: req.body.status,
+          summary: result.summary,
+          results: result.results,
+        },
+      });
+
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async bulkAssignRoles(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await UserService.bulkAssignRoles(
+        req.body.userIds,
+        req.body.roleCodes,
+        req.user,
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "ROLE_CHANGE",
+        module: "USER_ROLES",
+        newData: {
+          roleCodes: req.body.roleCodes,
+          summary: result.summary,
+          results: result.results,
+        },
+      });
+
+      res.json(result);
     } catch (error) {
       next(error);
     }

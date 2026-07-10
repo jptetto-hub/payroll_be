@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, Role } from "@prisma/client";
 import { readPrisma } from "../../config/prisma";
 import { buildPaginationMeta } from "../../shared/utils/pagination.util";
 
@@ -384,8 +384,13 @@ export class ReportsRepository {
     to: Date;
     salaryType?: "MONTHLY" | "WEEKLY";
     employeeId?: string;
+    employeeIds?: string[];
+    employeeRole?: Role;
   }) {
-    const { from, to, salaryType, employeeId } = params;
+    const { from, to, salaryType, employeeId, employeeRole } = params;
+    const employeeIdsCsv = params.employeeIds?.length
+      ? params.employeeIds.join(",")
+      : null;
 
     return readPrisma.$queryRaw<
       {
@@ -405,11 +410,14 @@ export class ReportsRepository {
         COALESCE(SUM(p."advanceDeduction"), 0) AS "advanceDeductionTotal",
         COALESCE(SUM(p."finalSalary"), 0) AS "finalSalaryTotal"
       FROM "Payroll" p
+      INNER JOIN "Employee" e ON e.id = p."employeeId"
       WHERE p."periodStart" >= ${from}
         AND p."periodEnd" <= ${to}
         AND p."status" != 'CANCELLED'
         AND (${salaryType ?? null}::text IS NULL OR p."salaryType"::text = ${salaryType ?? null})
         AND (${employeeId ?? null}::text IS NULL OR p."employeeId" = ${employeeId ?? null})
+        AND (${employeeIdsCsv}::text IS NULL OR p."employeeId" = ANY(string_to_array(${employeeIdsCsv}, ',')))
+        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
       GROUP BY p."salaryType"
       ORDER BY p."salaryType";
     `;
@@ -419,10 +427,15 @@ export class ReportsRepository {
     from: Date;
     to: Date;
     employeeId?: string;
+    employeeIds?: string[];
+    employeeRole?: Role;
     limit: number;
     cursor?: string;
   }) {
-    const { from, to, employeeId, limit, cursor } = params;
+    const { from, to, employeeId, employeeRole, limit, cursor } = params;
+    const employeeIdsCsv = params.employeeIds?.length
+      ? params.employeeIds.join(",")
+      : null;
 
     return readPrisma.$queryRaw<
       {
@@ -451,6 +464,8 @@ export class ReportsRepository {
         AND p."periodEnd" <= ${to}
         AND p."status" != 'CANCELLED'
         AND (${employeeId ?? null}::text IS NULL OR e.id = ${employeeId ?? null})
+        AND (${employeeIdsCsv}::text IS NULL OR e.id = ANY(string_to_array(${employeeIdsCsv}, ',')))
+        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
         AND (${cursor ?? null}::text IS NULL OR e.id > ${cursor ?? null})
       GROUP BY e.id, e."employeeCode", e.name, e."salaryType"
       ORDER BY e.id ASC
@@ -462,8 +477,13 @@ export class ReportsRepository {
     from: Date;
     to: Date;
     employeeId?: string;
+    employeeIds?: string[];
+    employeeRole?: Role;
   }) {
-    const { from, to, employeeId } = params;
+    const { from, to, employeeId, employeeRole } = params;
+    const employeeIdsCsv = params.employeeIds?.length
+      ? params.employeeIds.join(",")
+      : null;
 
     return readPrisma.$queryRaw<
       {
@@ -481,9 +501,12 @@ export class ReportsRepository {
         COALESCE(SUM(l.credit), 0) AS "totalCredit",
         COALESCE(SUM(l.debit), 0) + COALESCE(SUM(l.credit), 0) AS "totalAmount"
       FROM "LedgerEntry" l
+      INNER JOIN "Employee" e ON e.id = l."employeeId"
       WHERE l.date >= ${from}
         AND l.date <= ${to}
         AND (${employeeId ?? null}::text IS NULL OR l."employeeId" = ${employeeId ?? null})
+        AND (${employeeIdsCsv}::text IS NULL OR l."employeeId" = ANY(string_to_array(${employeeIdsCsv}, ',')))
+        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
       GROUP BY l.type
       ORDER BY l.type;
     `;
@@ -493,8 +516,13 @@ export class ReportsRepository {
     from: Date;
     to: Date;
     employeeId?: string;
+    employeeIds?: string[];
+    employeeRole?: Role;
   }) {
-    const { from, to, employeeId } = params;
+    const { from, to, employeeId, employeeRole } = params;
+    const employeeIdsCsv = params.employeeIds?.length
+      ? params.employeeIds.join(",")
+      : null;
 
     return readPrisma.$queryRaw<
       {
@@ -522,6 +550,8 @@ export class ReportsRepository {
       WHERE a.date >= ${from}
         AND a.date <= ${to}
         AND (${employeeId ?? null}::text IS NULL OR a."employeeId" = ${employeeId ?? null})
+        AND (${employeeIdsCsv}::text IS NULL OR a."employeeId" = ANY(string_to_array(${employeeIdsCsv}, ',')))
+        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
       GROUP BY e.id, e."employeeCode", e.name
       ORDER BY e."employeeCode" ASC;
     `;
@@ -529,9 +559,14 @@ export class ReportsRepository {
 
   static async getAdvanceOutstandingReport(params: {
     employeeId?: string;
+    employeeIds?: string[];
+    employeeRole?: Role;
     salaryType?: "MONTHLY" | "WEEKLY";
   }) {
-    const { employeeId, salaryType } = params;
+    const { employeeId, employeeRole, salaryType } = params;
+    const employeeIdsCsv = params.employeeIds?.length
+      ? params.employeeIds.join(",")
+      : null;
 
     return readPrisma.$queryRaw<
       {
@@ -554,6 +589,8 @@ export class ReportsRepository {
       INNER JOIN "Employee" e ON e.id = ap."employeeId"
       WHERE ap."isSettled" = false
         AND (${employeeId ?? null}::text IS NULL OR ap."employeeId" = ${employeeId ?? null})
+        AND (${employeeIdsCsv}::text IS NULL OR ap."employeeId" = ANY(string_to_array(${employeeIdsCsv}, ',')))
+        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
         AND (${salaryType ?? null}::text IS NULL OR e."salaryType"::text = ${salaryType ?? null})
       GROUP BY e.id, e."employeeCode", e.name, e."salaryType"
       ORDER BY "totalRemainingAmount" DESC;

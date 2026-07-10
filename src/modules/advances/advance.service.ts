@@ -17,6 +17,7 @@ import { assertAdvanceCycleNotLocked } from "../../shared/payroll/payroll-lock.u
 import { CacheService } from "../../utils/cache";
 import { getBusinessDate } from "../../shared/time/business-date.util";
 import { SalaryCalculationService } from "../salary-calculation/salary-calculation.service";
+import { AppError } from "../../shared/utils/app-error";
 
 const parseDateOnly = (value: string) => {
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -54,6 +55,26 @@ const parseOptionalBooleanQuery = (value: unknown) => {
 
   return value === "true" || value === true;
 };
+
+const parseEmployeeIdsQuery = (value: unknown): string[] => {
+  if (Array.isArray(value)) {
+    return value
+      .flatMap((item) => String(item).split(","))
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+
+  if (typeof value !== "string") {
+    return [];
+  }
+
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+};
+
+const unique = <T>(items: T[]) => Array.from(new Set(items));
 
 const formatDate = (date: Date) => date.toISOString().slice(0, 10);
 const roundMoney = (amount: number) => Math.round(amount * 100) / 100;
@@ -122,6 +143,26 @@ const ensureDateOnOrAfterJoining = (params: {
   }
 };
 
+type AdvanceBatchResult = {
+  advanceId: string | null;
+  manualDeductionId?: string | null;
+  employeeId: string | null;
+  employeeCode: string | null;
+  employeeName: string | null;
+  status: "SUCCESS" | "SKIPPED" | "FAILED";
+  message: string;
+};
+
+const buildAdvanceBatchSummary = (
+  totalSelected: number,
+  results: AdvanceBatchResult[],
+) => ({
+  totalSelected,
+  processed: results.filter((item) => item.status === "SUCCESS").length,
+  skipped: results.filter((item) => item.status === "SKIPPED").length,
+  failed: results.filter((item) => item.status === "FAILED").length,
+});
+
 const ensureNotFutureDate = (date: Date) => {
   if (date > getBusinessDate()) {
     throw new Error("Future advance date is not allowed");
@@ -172,8 +213,24 @@ const ensureAccessToEmployee = (
   currentUserRole: Role,
 ) => {
   if (currentUserRole === Role.ADMIN && targetEmployeeRole !== Role.USER) {
-    throw new Error("ADMIN can manage advances only for USER employees");
+    throw new Error("ADMIN can access advances only for USER employees");
   }
+};
+
+type AdvanceAuthUser = {
+  id: string;
+  role: Role;
+};
+
+const ensureWriteAccessToEmployee = (
+  employee: { id: string; role: Role },
+  authUser: AdvanceAuthUser,
+) => {
+  if (authUser.role === Role.USER && employee.id !== authUser.id) {
+    throw new AppError("You can manage only your own advances", 403);
+  }
+
+  ensureAccessToEmployee(employee.role, authUser.role);
 };
 
 const ensureSalaryAvailableForAdvanceCycle = async (params: {
@@ -343,7 +400,7 @@ export class AdvanceService {
       deductionCycleStartDate: string;
       excludeAdvanceId?: string;
     },
-    currentUserRole: Role,
+    authUser: AdvanceAuthUser,
     actingUserId?: string | null,
   ) {
     const employee = await AdvanceRepository.findEmployee(data.employeeId);
@@ -352,7 +409,7 @@ export class AdvanceService {
       throw new Error("Employee not found");
     }
 
-    ensureAccessToEmployee(employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(employee, authUser);
 
     if (employee.advanceDeductionMode === AdvanceDeductionMode.MANUAL) {
       throw new Error(
@@ -563,7 +620,7 @@ export class AdvanceService {
       deductionCycleStartDate?: string;
       note?: string;
     },
-    currentUserRole: Role,
+    authUser: AdvanceAuthUser,
     actingUserId?: string | null,
   ) {
     const employee = await AdvanceRepository.findEmployee(data.employeeId);
@@ -576,7 +633,7 @@ export class AdvanceService {
       throw new Error("Cannot create advance for inactive employee");
     }
 
-    ensureAccessToEmployee(employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(employee, authUser);
 
     const advanceDate = parseDateOnly(data.date);
 
@@ -666,13 +723,119 @@ export class AdvanceService {
     };
   }
 
+  static async bulkCreateAdvances(
+    records: {
+      employeeId: string;
+      amount: number;
+      date: string;
+      deductionCycleStartDate?: string;
+      note?: string;
+    }[],
+    authUser: AdvanceAuthUser,
+    actingUserId?: string | null,
+  ) {
+    const seenKeys = new Set<string>();
+    const results: AdvanceBatchResult[] = [];
+
+    for (const record of records) {
+      const batchKey = [
+        record.employeeId,
+        record.date,
+        record.deductionCycleStartDate ?? "manual",
+      ].join("|");
+
+      if (seenKeys.has(batchKey)) {
+        results.push({
+          advanceId: null,
+          employeeId: record.employeeId,
+          employeeCode: null,
+          employeeName: null,
+          status: "SKIPPED",
+          message:
+            "Duplicate employee/date/deduction cycle in this batch was skipped",
+        });
+        continue;
+      }
+
+      seenKeys.add(batchKey);
+
+      try {
+        const result = await this.createAdvance(
+          record,
+          authUser,
+          actingUserId,
+        );
+
+        results.push({
+          advanceId: result.advance.id,
+          employeeId: result.advance.employeeId,
+          employeeCode: result.advance.employee?.employeeCode ?? null,
+          employeeName: result.advance.employee?.name ?? null,
+          status: "SUCCESS",
+          message: "Advance created successfully",
+        });
+      } catch (error) {
+        const employee = await AdvanceRepository.findEmployee(
+          record.employeeId,
+        );
+
+        results.push({
+          advanceId: null,
+          employeeId: record.employeeId,
+          employeeCode: employee?.employeeCode ?? null,
+          employeeName: employee?.name ?? null,
+          status: "FAILED",
+          message:
+            error instanceof Error ? error.message : "Advance creation failed",
+        });
+      }
+    }
+
+    return {
+      success: true,
+      message: "Bulk advances processed",
+      summary: buildAdvanceBatchSummary(records.length, results),
+      results,
+    };
+  }
+
   static async listAdvances(query: any, authUser: { id: string; role: Role }) {
     const { page, limit, skip, take } = getPagination(query);
     const dateRange = parseDateRange(query);
-    const { directEmployeeId, employeeWhere } = resolveEmployeeScope({
-      authUser,
-      employeeId: query.employeeId,
-    });
+    const requestedEmployeeIds = unique([
+      ...parseEmployeeIdsQuery(query.employeeIds),
+      ...(query.employeeId && query.employeeId !== "all" ? [String(query.employeeId)] : []),
+    ]);
+
+    let directEmployeeId: string | undefined;
+    let employeeWhere: Prisma.EmployeeWhereInput | undefined;
+
+    if (requestedEmployeeIds.length > 0) {
+      if (authUser.role === Role.USER) {
+        if (requestedEmployeeIds.some((employeeId) => employeeId !== authUser.id)) {
+          throw new AppError("You can access only your own advances", 403);
+        }
+
+        directEmployeeId = authUser.id;
+        employeeWhere = { id: authUser.id };
+      } else if (authUser.role === Role.ADMIN) {
+        employeeWhere = {
+          id: { in: requestedEmployeeIds },
+          role: Role.USER,
+        };
+      } else {
+        employeeWhere = {
+          id: { in: requestedEmployeeIds },
+        };
+      }
+    } else {
+      const scoped = resolveEmployeeScope({
+        authUser,
+        employeeId: query.employeeId,
+      });
+      directEmployeeId = scoped.directEmployeeId;
+      employeeWhere = scoped.employeeWhere;
+    }
 
     const isSettled = parseOptionalBooleanQuery(query.isSettled);
     const cacheKey = CacheService.buildKey(
@@ -680,7 +843,7 @@ export class AdvanceService {
       "list",
       authUser.role,
       authUser.id,
-      query.employeeId ?? "all",
+      requestedEmployeeIds.length ? requestedEmployeeIds.sort().join(",") : query.employeeId ?? "all",
       isSettled === undefined ? "all" : String(isSettled),
       dateRange.from ? formatDate(dateRange.from) : "any-from",
       dateRange.to ? formatDate(dateRange.to) : "any-to",
@@ -781,7 +944,7 @@ export class AdvanceService {
       currentUser.role === Role.USER &&
       advance.employeeId !== currentUser.id
     ) {
-      throw new Error("You can view only your own advance");
+      throw new AppError("You can view only your own advance", 403);
     }
 
     ensureAccessToEmployee(advance.employee.role, currentUser.role);
@@ -791,16 +954,20 @@ export class AdvanceService {
 
   static async listByEmployee(
     employeeId: string,
-    currentUserRole: Role,
+    currentUser: { id: string; role: Role },
     query: any,
   ) {
+    if (currentUser.role === Role.USER && employeeId !== currentUser.id) {
+      throw new AppError("You can view only your own advances", 403);
+    }
+
     const employee = await AdvanceRepository.findEmployee(employeeId);
 
     if (!employee) {
       throw new Error("Employee not found");
     }
 
-    ensureAccessToEmployee(employee.role, currentUserRole);
+    ensureAccessToEmployee(employee.role, currentUser.role);
 
     const { page, limit, skip, take } = getPagination(query);
     const dateRange = parseDateRange(query);
@@ -808,6 +975,8 @@ export class AdvanceService {
     const cacheKey = CacheService.buildKey(
       ADVANCE_READ_CACHE_PREFIX,
       "employee",
+      currentUser.role,
+      currentUser.id,
       employeeId,
       isSettled === undefined ? "all" : String(isSettled),
       dateRange.from ? formatDate(dateRange.from) : "any-from",
@@ -847,15 +1016,19 @@ export class AdvanceService {
     employeeId: string,
     cycleStartDateValue: string,
     cycleEndDateValue: string,
-    currentUserRole: Role,
+    currentUser: { id: string; role: Role },
   ) {
+    if (currentUser.role === Role.USER && employeeId !== currentUser.id) {
+      throw new AppError("You can view only your own advances", 403);
+    }
+
     const employee = await AdvanceRepository.findEmployee(employeeId);
 
     if (!employee) {
       throw new Error("Employee not found");
     }
 
-    ensureAccessToEmployee(employee.role, currentUserRole);
+    ensureAccessToEmployee(employee.role, currentUser.role);
 
     const cycleStartDate = parseDateOnly(cycleStartDateValue);
     const cycleEndDate = parseDateOnly(cycleEndDateValue);
@@ -867,6 +1040,8 @@ export class AdvanceService {
     const cacheKey = CacheService.buildKey(
       ADVANCE_READ_CACHE_PREFIX,
       "cycle",
+      currentUser.role,
+      currentUser.id,
       employeeId,
       cycleStartDateValue,
       cycleEndDateValue,
@@ -892,15 +1067,19 @@ export class AdvanceService {
     employeeId: string,
     periodStartValue: string,
     periodEndValue: string,
-    currentUserRole: Role,
+    currentUser: { id: string; role: Role },
   ) {
+    if (currentUser.role === Role.USER && employeeId !== currentUser.id) {
+      throw new AppError("You can view only your own advance deductions", 403);
+    }
+
     const employee = await AdvanceRepository.findEmployee(employeeId);
 
     if (!employee) {
       throw new Error("Employee not found");
     }
 
-    ensureAccessToEmployee(employee.role, currentUserRole);
+    ensureAccessToEmployee(employee.role, currentUser.role);
 
     const periodStart = parseDateOnly(periodStartValue);
     const periodEnd = parseDateOnly(periodEndValue);
@@ -1066,7 +1245,7 @@ export class AdvanceService {
       amount: number;
       note?: string;
     },
-    currentUserRole: Role,
+    authUser: AdvanceAuthUser,
     currentUserId?: string,
     actingUserId?: string | null,
   ) {
@@ -1076,7 +1255,7 @@ export class AdvanceService {
       throw new Error("Employee not found");
     }
 
-    ensureAccessToEmployee(employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(employee, authUser);
 
     if (employee.advanceDeductionMode !== AdvanceDeductionMode.MANUAL) {
       throw new Error("Manual advance deduction is allowed only for employees in manual deduction mode");
@@ -1179,9 +1358,94 @@ export class AdvanceService {
     };
   }
 
+  static async bulkUpsertManualDeductions(
+    records: {
+      employeeId: string;
+      periodStart: string;
+      periodEnd: string;
+      amount: number;
+      note?: string;
+    }[],
+    authUser: AdvanceAuthUser,
+    currentUserId?: string,
+    actingUserId?: string | null,
+  ) {
+    const seenKeys = new Set<string>();
+    const results: AdvanceBatchResult[] = [];
+
+    for (const record of records) {
+      const batchKey = [
+        record.employeeId,
+        record.periodStart,
+        record.periodEnd,
+      ].join("|");
+
+      if (seenKeys.has(batchKey)) {
+        results.push({
+          advanceId: null,
+          manualDeductionId: null,
+          employeeId: record.employeeId,
+          employeeCode: null,
+          employeeName: null,
+          status: "SKIPPED",
+          message: "Duplicate employee/period in this batch was skipped",
+        });
+        continue;
+      }
+
+      seenKeys.add(batchKey);
+
+      try {
+        const result = await this.upsertManualDeduction(
+          record,
+          authUser,
+          currentUserId,
+          actingUserId,
+        );
+        const employee = await AdvanceRepository.findEmployee(
+          record.employeeId,
+        );
+
+        results.push({
+          advanceId: null,
+          manualDeductionId: result.manualDeduction.id,
+          employeeId: result.manualDeduction.employeeId,
+          employeeCode: employee?.employeeCode ?? null,
+          employeeName: employee?.name ?? null,
+          status: "SUCCESS",
+          message: "Manual deduction saved successfully",
+        });
+      } catch (error) {
+        const employee = await AdvanceRepository.findEmployee(
+          record.employeeId,
+        );
+
+        results.push({
+          advanceId: null,
+          manualDeductionId: null,
+          employeeId: record.employeeId,
+          employeeCode: employee?.employeeCode ?? null,
+          employeeName: employee?.name ?? null,
+          status: "FAILED",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Manual deduction save failed",
+        });
+      }
+    }
+
+    return {
+      success: true,
+      message: "Bulk manual deductions processed",
+      summary: buildAdvanceBatchSummary(records.length, results),
+      results,
+    };
+  }
+
   static async deleteManualDeduction(
     id: string,
-    currentUserRole: Role,
+    authUser: AdvanceAuthUser,
   ) {
     const manualDeduction = await AdvanceRepository.findManualDeductionById(id);
 
@@ -1189,7 +1453,7 @@ export class AdvanceService {
       throw new Error("Manual advance deduction not found");
     }
 
-    ensureAccessToEmployee(manualDeduction.employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(manualDeduction.employee, authUser);
 
     if (manualDeduction.lockedByPayrollId) {
       throw new Error("Manual deduction is already locked by generated payroll");
@@ -1211,7 +1475,7 @@ export class AdvanceService {
       note?: string;
       reason: string;
     },
-    currentUserRole: Role,
+    authUser: AdvanceAuthUser,
     actingUserId?: string | null,
   ) {
     const advance = await AdvanceRepository.findById(id);
@@ -1220,7 +1484,7 @@ export class AdvanceService {
       throw new Error("Advance not found");
     }
 
-    ensureAccessToEmployee(advance.employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(advance.employee, authUser);
 
     if (advance.isSettled) {
       throw new Error("Settled advance cannot be updated");
@@ -1320,10 +1584,10 @@ export class AdvanceService {
 
   static async deleteAdvance(
     id: string,
-    currentUserRole: Role,
+    authUser: AdvanceAuthUser,
     reason: string,
   ) {
-    if (currentUserRole !== Role.SUPER_ADMIN) {
+    if (authUser.role !== Role.SUPER_ADMIN) {
       throw new Error("Only SUPER_ADMIN can delete advance");
     }
 
@@ -1356,7 +1620,7 @@ export class AdvanceService {
 
   static async approveAdvance(
     id: string,
-    currentUserRole: Role,
+    authUser: AdvanceAuthUser,
     actingUserId?: string | null,
   ) {
     const advance = await AdvanceRepository.findById(id);
@@ -1365,7 +1629,7 @@ export class AdvanceService {
       throw new Error("Advance not found");
     }
 
-    ensureAccessToEmployee(advance.employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(advance.employee, authUser);
 
     const updated = await AdvanceRepository.updateApproval(id, {
       approvalStatus: ApprovalStatus.APPROVED,
@@ -1382,9 +1646,85 @@ export class AdvanceService {
     return updated;
   }
 
+  static async bulkDecideAdvances(
+    action: "approve" | "reject",
+    records: { advanceId: string }[],
+    authUser: AdvanceAuthUser,
+    reason?: string,
+    actingUserId?: string | null,
+  ) {
+    const seenIds = new Set<string>();
+    const results: AdvanceBatchResult[] = [];
+
+    for (const record of records) {
+      if (seenIds.has(record.advanceId)) {
+        results.push({
+          advanceId: record.advanceId,
+          employeeId: null,
+          employeeCode: null,
+          employeeName: null,
+          status: "SKIPPED",
+          message: "Duplicate advance in this batch was skipped",
+        });
+        continue;
+      }
+
+      seenIds.add(record.advanceId);
+
+      try {
+        const updated =
+          action === "approve"
+            ? await this.approveAdvance(
+                record.advanceId,
+                authUser,
+                actingUserId,
+              )
+            : await this.rejectAdvance(
+                record.advanceId,
+                authUser,
+                reason,
+                actingUserId,
+              );
+
+        results.push({
+          advanceId: updated.id,
+          employeeId: updated.employeeId,
+          employeeCode: updated.employee?.employeeCode ?? null,
+          employeeName: updated.employee?.name ?? null,
+          status: "SUCCESS",
+          message:
+            action === "approve"
+              ? "Advance approved successfully"
+              : "Advance rejected successfully",
+        });
+      } catch (error) {
+        const existing = await AdvanceRepository.findById(record.advanceId);
+
+        results.push({
+          advanceId: record.advanceId,
+          employeeId: existing?.employeeId ?? null,
+          employeeCode: existing?.employee?.employeeCode ?? null,
+          employeeName: existing?.employee?.name ?? null,
+          status: "FAILED",
+          message:
+            error instanceof Error
+              ? error.message
+              : `Advance ${action} failed`,
+        });
+      }
+    }
+
+    return {
+      success: true,
+      message: `Bulk advances ${action} processed`,
+      summary: buildAdvanceBatchSummary(records.length, results),
+      results,
+    };
+  }
+
   static async rejectAdvance(
     id: string,
-    currentUserRole: Role,
+    authUser: AdvanceAuthUser,
     reason: string | undefined,
     actingUserId?: string | null,
   ) {
@@ -1398,7 +1738,7 @@ export class AdvanceService {
       throw new Error("Advance not found");
     }
 
-    ensureAccessToEmployee(advance.employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(advance.employee, authUser);
 
     if (advance.lockedByPayrollId) {
       throw new Error("Payroll-locked advance cannot be rejected");

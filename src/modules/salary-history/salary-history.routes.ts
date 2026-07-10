@@ -1,12 +1,12 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { SalaryHistoryController } from "./salary-history.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 import {
+  bulkCreateSalaryHistorySchema,
   createSalaryHistorySchema,
+  currentSalarySummarySchema,
   resolveSalarySchema,
   updateSalaryHistorySchema,
 } from "./salary-history.validator";
@@ -15,9 +15,22 @@ const router = Router();
 
 router.use(authMiddleware);
 
+router.get(
+  "/bulk/current",
+  requireActionPermission("salary.view"),
+  validate(currentSalarySummarySchema),
+  SalaryHistoryController.currentSummary,
+);
+
+router.post(
+  "/bulk",
+  requireActionPermission("salary.create"),
+  validate(bulkCreateSalaryHistorySchema),
+  SalaryHistoryController.bulkCreate,
+);
+
 router.post(
   "/",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("salary.create"),
   validate(createSalaryHistorySchema),
   SalaryHistoryController.create,
@@ -25,26 +38,25 @@ router.post(
 
 router.get(
   "/employee/:employeeId",
-  allowRoles(Role.USER, Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("salary.view"),
   SalaryHistoryController.listByEmployee,
 );
 
 router.get(
   "/employee/:employeeId/current",
-  allowRoles(Role.USER, Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("salary.view"),
   SalaryHistoryController.current,
 );
 
 router.get(
   "/employee/:employeeId/resolve",
-  allowRoles(Role.USER, Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("salary.view"),
   validate(resolveSalarySchema),
   SalaryHistoryController.resolve,
 );
 
 router.patch(
   "/:id",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("salary.edit"),
   validate(updateSalaryHistorySchema),
   SalaryHistoryController.update,
@@ -52,7 +64,6 @@ router.patch(
 
 router.delete(
   "/:id",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("salary.delete"),
   SalaryHistoryController.delete,
 );

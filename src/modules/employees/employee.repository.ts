@@ -45,6 +45,13 @@ export class EmployeeRepository {
     });
   }
 
+  static findManyByIds(ids: string[]) {
+    return readPrisma.employee.findMany({
+      where: { id: { in: ids } },
+      select: this.defaultSelect(),
+    });
+  }
+
   static countEmployees() {
     return readPrisma.employee.count();
   }
@@ -53,6 +60,9 @@ export class EmployeeRepository {
     search?: string;
     status?: EmployeeStatus;
     role?: Role;
+    employeeIds?: string[];
+    visibleRoles?: Role[];
+    visibleEmployeeId?: string;
     salaryType?: SalaryType;
     department?: string;
     skip: number;
@@ -64,9 +74,31 @@ export class EmployeeRepository {
       normalizedSearch === SalaryType.WEEKLY
         ? normalizedSearch
         : undefined;
+    const roleFilter = params.visibleRoles
+      ? {
+          role: {
+            in: params.role
+              ? params.visibleRoles.includes(params.role)
+                ? [params.role]
+                : []
+              : params.visibleRoles,
+          },
+        }
+      : params.role
+        ? { role: params.role }
+        : {};
+    const scopedEmployeeIds = params.visibleEmployeeId
+      ? params.employeeIds
+        ? params.employeeIds.includes(params.visibleEmployeeId)
+          ? [params.visibleEmployeeId]
+          : []
+        : [params.visibleEmployeeId]
+      : params.employeeIds;
+
     const where = {
       ...(params.status && { status: params.status }),
-      ...(params.role && { role: params.role }),
+      ...roleFilter,
+      ...(scopedEmployeeIds && { id: { in: scopedEmployeeIds } }),
       ...(params.salaryType && { salaryType: params.salaryType }),
       ...(params.department && { department: params.department }),
       ...(params.search && {
@@ -102,12 +134,38 @@ export class EmployeeRepository {
     ]);
   }
 
-  static options(params: { search?: string; limit: number }) {
+  static options(params: {
+    search?: string;
+    limit: number;
+    department?: string;
+    designation?: string;
+    status?: EmployeeStatus | null;
+    visibleRoles?: Role[];
+    visibleEmployeeId?: string;
+  }) {
     const search = params.search?.trim();
 
     return readPrisma.employee.findMany({
       where: {
-        status: EmployeeStatus.ACTIVE,
+        ...(params.status === undefined
+          ? { status: EmployeeStatus.ACTIVE }
+          : params.status === null
+            ? {}
+            : { status: params.status }),
+        ...(params.visibleRoles && { role: { in: params.visibleRoles } }),
+        ...(params.visibleEmployeeId && { id: params.visibleEmployeeId }),
+        ...(params.department && {
+          department: {
+            contains: params.department,
+            mode: "insensitive" as const,
+          },
+        }),
+        ...(params.designation && {
+          designation: {
+            contains: params.designation,
+            mode: "insensitive" as const,
+          },
+        }),
         ...(search && {
           OR: [
             { name: { contains: search, mode: "insensitive" as const } },
@@ -118,6 +176,18 @@ export class EmployeeRepository {
               },
             },
             { phone: { contains: search } },
+            {
+              department: {
+                contains: search,
+                mode: "insensitive" as const,
+              },
+            },
+            {
+              designation: {
+                contains: search,
+                mode: "insensitive" as const,
+              },
+            },
           ],
         }),
       },
@@ -131,6 +201,9 @@ export class EmployeeRepository {
         advanceDeductionMode: true,
         status: true,
         role: true,
+        department: true,
+        designation: true,
+        joiningDate: true,
       },
     });
   }

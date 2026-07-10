@@ -293,13 +293,19 @@ export class AttendanceRequestRepository {
   static pendingRequestsAll(params: {
     employeeWhere?: Prisma.EmployeeWhereInput;
     employeeId?: string;
+    employeeIds?: string[];
   }) {
     return readPrisma.attendanceRequest.count({
       where: {
         status: "PENDING",
-        ...(params.employeeId
-          ? { employeeId: params.employeeId }
-          : params.employeeWhere && { employee: params.employeeWhere }),
+        ...(params.employeeIds?.length
+          ? {
+              employeeId: { in: params.employeeIds },
+              ...(params.employeeWhere && { employee: params.employeeWhere }),
+            }
+          : params.employeeId
+            ? { employeeId: params.employeeId }
+            : params.employeeWhere && { employee: params.employeeWhere }),
       },
     });
   }
@@ -344,6 +350,7 @@ export class AttendanceRequestRepository {
     params: {
       employeeWhere?: Prisma.EmployeeWhereInput;
       employeeId?: string;
+      employeeIds?: string[];
       from?: Date;
       to?: Date;
     },
@@ -352,9 +359,14 @@ export class AttendanceRequestRepository {
     return readPrisma.attendanceRequest.findMany({
       where: {
         status: "PENDING",
-        ...(params.employeeId
-          ? { employeeId: params.employeeId }
-          : params.employeeWhere && { employee: params.employeeWhere }),
+        ...(params.employeeIds?.length
+          ? {
+              employeeId: { in: params.employeeIds },
+              ...(params.employeeWhere && { employee: params.employeeWhere }),
+            }
+          : params.employeeId
+            ? { employeeId: params.employeeId }
+            : params.employeeWhere && { employee: params.employeeWhere }),
         ...(params.from &&
           params.to && {
             attendanceDate: {
@@ -410,15 +422,21 @@ export class AttendanceRequestRepository {
   static countPendingRequestsWithFilter(params: {
     employeeWhere?: Prisma.EmployeeWhereInput;
     employeeId?: string;
+    employeeIds?: string[];
     from?: Date;
     to?: Date;
   }) {
     return readPrisma.attendanceRequest.count({
       where: {
         status: "PENDING",
-        ...(params.employeeId
-          ? { employeeId: params.employeeId }
-          : params.employeeWhere && { employee: params.employeeWhere }),
+        ...(params.employeeIds?.length
+          ? {
+              employeeId: { in: params.employeeIds },
+              ...(params.employeeWhere && { employee: params.employeeWhere }),
+            }
+          : params.employeeId
+            ? { employeeId: params.employeeId }
+            : params.employeeWhere && { employee: params.employeeWhere }),
         ...(params.from &&
           params.to && {
             attendanceDate: {

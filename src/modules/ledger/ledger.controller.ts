@@ -23,7 +23,7 @@ export class LedgerController {
         credit: req.body.credit,
         date: req.body.date,
         reason: req.body.reason,
-        currentRole: req.user.role,
+        authUser: req.user,
         actingUserId: req.user.appUserId ?? req.user.id,
       });
 
@@ -67,7 +67,7 @@ export class LedgerController {
 
   static async my(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await LedgerService.myLedger(req.user.id, req.query);
+      const result = await LedgerService.myLedger(req.user, req.query);
 
       res.json({
         success: true,
@@ -107,7 +107,7 @@ export class LedgerController {
     try {
       const result = await LedgerService.employeeLedger(
         req.params.employeeId,
-        req.user.role,
+        req.user,
         req.query,
       );
 
@@ -131,7 +131,7 @@ export class LedgerController {
     try {
       const result = await LedgerService.payrollLedger(
         req.params.payrollId,
-        req.user.role,
+        req.user,
         req.query,
       );
 

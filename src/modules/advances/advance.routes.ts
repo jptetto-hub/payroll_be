@@ -1,12 +1,13 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { AdvanceController } from "./advance.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
   advanceDeductionPreviewSchema,
   advanceApprovalSchema,
+  bulkAdvanceApprovalSchema,
+  bulkCreateAdvanceSchema,
+  bulkUpsertManualDeductionSchema,
   createAdvanceSchema,
   cycleQuerySchema,
   deleteAdvanceSchema,
@@ -21,8 +22,14 @@ const router = Router();
 router.use(authMiddleware);
 
 router.post(
+  "/bulk",
+  requireActionPermission("advance.create"),
+  validate(bulkCreateAdvanceSchema),
+  AdvanceController.bulkCreate,
+);
+
+router.post(
   "/",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("advance.create"),
   validate(createAdvanceSchema),
   AdvanceController.create,
@@ -30,14 +37,20 @@ router.post(
 
 router.post(
   "/deduction-preview",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("advance.create"),
   validate(advanceDeductionPreviewSchema),
   AdvanceController.deductionPreview,
 );
 
 router.put(
+  "/manual-deductions/bulk",
+  requireActionPermission("advance.edit"),
+  validate(bulkUpsertManualDeductionSchema),
+  AdvanceController.bulkUpsertManualDeductions,
+);
+
+router.put(
   "/manual-deductions",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("advance.edit"),
   validate(upsertManualDeductionSchema),
   AdvanceController.upsertManualDeduction,
@@ -45,44 +58,64 @@ router.put(
 
 router.delete(
   "/manual-deductions/:id",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("advance.edit"),
   AdvanceController.deleteManualDeduction,
 );
 
 router.get(
   "/",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.USER),
+  requireActionPermission("advance.view"),
   AdvanceController.list,
 );
 
-router.get("/my", allowRoles(Role.USER), AdvanceController.my);
+router.get(
+  "/my",
+  requireActionPermission("advance.view"),
+  AdvanceController.my,
+);
 
 router.get(
   "/employee/:employeeId/cycle",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("advance.view"),
   validate(cycleQuerySchema),
   AdvanceController.listByCycle,
 );
 
 router.get(
   "/employee/:employeeId/manual-deduction",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("advance.view"),
   validate(manualDeductionCycleQuerySchema),
   AdvanceController.getManualDeduction,
 );
 
 router.get(
   "/employee/:employeeId",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("advance.view"),
   AdvanceController.listByEmployee,
 );
 
-router.get("/:id", AdvanceController.getById);
+router.post(
+  "/bulk/approve",
+  requireActionPermission("advance.approve"),
+  validate(bulkAdvanceApprovalSchema),
+  AdvanceController.bulkApprove,
+);
+
+router.post(
+  "/bulk/reject",
+  requireActionPermission("advance.approve"),
+  validate(bulkAdvanceApprovalSchema),
+  AdvanceController.bulkReject,
+);
+
+router.get(
+  "/:id",
+  requireActionPermission("advance.view"),
+  AdvanceController.getById,
+);
 
 router.patch(
   "/:id",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("advance.edit"),
   validate(updateAdvanceSchema),
   AdvanceController.update,
@@ -90,7 +123,6 @@ router.patch(
 
 router.post(
   "/:id/approve",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("advance.approve"),
   validate(advanceApprovalSchema),
   AdvanceController.approve,
@@ -98,7 +130,6 @@ router.post(
 
 router.post(
   "/:id/reject",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("advance.approve"),
   validate(advanceApprovalSchema),
   AdvanceController.reject,
@@ -106,7 +137,6 @@ router.post(
 
 router.delete(
   "/:id",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("advance.delete"),
   validate(deleteAdvanceSchema),
   AdvanceController.delete,

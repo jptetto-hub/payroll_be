@@ -5,6 +5,7 @@ import {
   DashboardSummaryService,
   parseDashboardSummaryRange,
 } from "./dashboard-summary.service";
+import { AppError } from "../../shared/utils/app-error";
 
 export class DashboardController {
   static async summary(req: Request, res: Response, next: NextFunction) {
@@ -43,6 +44,10 @@ export class DashboardController {
     next: NextFunction,
   ) {
     try {
+      if (req.user.role !== Role.SUPER_ADMIN) {
+        throw new AppError("Only SUPER_ADMIN can refresh dashboard summary", 403);
+      }
+
       const range = parseDashboardSummaryRange(req.body);
       const data = await DashboardSummaryService.refreshGlobalSummary(range);
 

@@ -1,13 +1,13 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { PayrollController } from "./payroll.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import { noStore } from "../../middlewares/cacheHeaders.middleware";
 import { sensitiveActionRateLimiter } from "../../middlewares/rateLimit.middleware";
 import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 import {
+  bulkGeneratePayrollSchema,
+  bulkPayrollDecisionSchema,
   deletePayrollSchema,
   generatePayrollSchema,
   payrollDecisionSchema,
@@ -19,8 +19,34 @@ const router = Router();
 router.use(authMiddleware);
 
 router.post(
+  "/bulk/generate",
+  requireActionPermission("payroll.generate"),
+  sensitiveActionRateLimiter,
+  noStore(),
+  validate(bulkGeneratePayrollSchema),
+  PayrollController.bulkGenerate,
+);
+
+router.post(
+  "/bulk/approve",
+  requireActionPermission("payroll.approve"),
+  sensitiveActionRateLimiter,
+  noStore(),
+  validate(bulkPayrollDecisionSchema),
+  PayrollController.bulkApprove,
+);
+
+router.post(
+  "/bulk/mark-paid",
+  requireActionPermission("payroll.mark_paid"),
+  sensitiveActionRateLimiter,
+  noStore(),
+  validate(bulkPayrollDecisionSchema),
+  PayrollController.bulkMarkPaid,
+);
+
+router.post(
   "/generate",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("payroll.generate"),
   sensitiveActionRateLimiter,
   noStore(),
@@ -30,19 +56,18 @@ router.post(
 
 router.get(
   "/",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.USER),
+  requireActionPermission("payroll.view"),
   PayrollController.list,
 );
 
 router.get(
   "/employee/:employeeId",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("payroll.view"),
   PayrollController.listByEmployee,
 );
 
 router.post(
   "/:id/recalculate",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("payroll.recalculate"),
   sensitiveActionRateLimiter,
   validate(recalculatePayrollSchema),
@@ -51,7 +76,6 @@ router.post(
 
 router.post(
   "/:id/approve",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("payroll.approve"),
   sensitiveActionRateLimiter,
   validate(payrollDecisionSchema),
@@ -60,7 +84,6 @@ router.post(
 
 router.post(
   "/:id/mark-paid",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
   requireActionPermission("payroll.mark_paid"),
   sensitiveActionRateLimiter,
   validate(payrollDecisionSchema),
@@ -69,7 +92,6 @@ router.post(
 
 router.post(
   "/:id/reverse",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("payroll.reverse"),
   sensitiveActionRateLimiter,
   validate(payrollDecisionSchema),
@@ -78,7 +100,6 @@ router.post(
 
 router.delete(
   "/:id",
-  allowRoles(Role.SUPER_ADMIN),
   requireActionPermission("payroll.cancel"),
   sensitiveActionRateLimiter,
   validate(deletePayrollSchema),
@@ -87,7 +108,7 @@ router.delete(
 
 router.get(
   "/:id",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("payroll.view"),
   PayrollController.getById,
 );
 

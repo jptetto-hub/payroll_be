@@ -203,20 +203,14 @@ async function expectStatus(role, token, method, path, expectedStatuses, label) 
 }
 
 async function testRoleMatrix(tokens) {
-  console.log("\n--- RBAC Matrix Tests ---");
+  console.log("\n--- Action Permission Matrix Tests ---");
 
-  await expectStatus("USER", tokens.USER, "GET", "/api/test/admin-test", [403], "blocked from ADMIN test route");
-  await expectStatus("USER", tokens.USER, "GET", "/api/test/super-admin-test", [403], "blocked from SUPER_ADMIN test route");
   await expectStatus("USER", tokens.USER, "GET", "/api/employees", [403], "blocked from employee admin list");
   await expectStatus("USER", tokens.USER, "GET", "/api/audit-logs", [403], "blocked from audit logs");
 
-  await expectStatus("ADMIN", tokens.ADMIN, "GET", "/api/test/admin-test", [200], "allowed on ADMIN test route");
-  await expectStatus("ADMIN", tokens.ADMIN, "GET", "/api/test/super-admin-test", [403], "blocked from SUPER_ADMIN test route");
   await expectStatus("ADMIN", tokens.ADMIN, "GET", "/api/employees", [200], "allowed on employee admin list");
   await expectStatus("ADMIN", tokens.ADMIN, "GET", "/api/audit-logs", [200, 403], "audit logs follow configured role rule");
 
-  await expectStatus("SUPER_ADMIN", tokens.SUPER_ADMIN, "GET", "/api/test/admin-test", [200], "allowed on ADMIN test route");
-  await expectStatus("SUPER_ADMIN", tokens.SUPER_ADMIN, "GET", "/api/test/super-admin-test", [200], "allowed on SUPER_ADMIN test route");
   await expectStatus("SUPER_ADMIN", tokens.SUPER_ADMIN, "GET", "/api/employees", [200], "allowed on employee admin list");
   await expectStatus("SUPER_ADMIN", tokens.SUPER_ADMIN, "GET", "/api/audit-logs", [200], "allowed on audit logs");
 }

@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { Role } from "@prisma/client";
 import { ReportsService } from "./reports.service";
 import { ReportsRepository } from "./reports.repository";
 import { AuditLogService } from "../audit-logs/audit-log.service";
@@ -29,6 +30,48 @@ const auditReportExport = async (
 
 const REPORT_MAX_RANGE_DAYS = Number(process.env.REPORT_MAX_RANGE_DAYS || 31);
 const REPORT_TIMEOUT_MS = Number(process.env.REPORT_TIMEOUT_MS || 10000);
+
+const parseEmployeeIds = (value: unknown) => {
+  if (Array.isArray(value)) {
+    return Array.from(
+      new Set(
+        value
+          .flatMap((item) => String(item).split(","))
+          .map((item) => item.trim())
+          .filter(Boolean),
+      ),
+    );
+  }
+
+  if (typeof value !== "string") {
+    return [];
+  }
+
+  return Array.from(
+    new Set(
+      value
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
+};
+
+const getRawSummaryEmployeeScope = (req: Request) => {
+  const employeeIds = parseEmployeeIds(req.query.employeeIds);
+  const employeeId =
+    employeeIds.length > 0 || req.query.employeeId === "all"
+      ? undefined
+      : req.query.employeeId
+        ? String(req.query.employeeId)
+        : undefined;
+
+  return {
+    ...(employeeId && { employeeId }),
+    ...(employeeIds.length > 0 && { employeeIds }),
+    ...(req.user.role === Role.ADMIN && { employeeRole: Role.USER }),
+  };
+};
 
 const parseSalaryType = (value: unknown) => {
   if (value === undefined) {
@@ -61,9 +104,7 @@ export class ReportsController {
           from,
           to,
           ...(salaryType && { salaryType }),
-          ...(req.query.employeeId && {
-            employeeId: String(req.query.employeeId),
-          }),
+          ...getRawSummaryEmployeeScope(req),
         }),
         REPORT_TIMEOUT_MS,
         "Report generation timed out. Please reduce date range.",
@@ -95,9 +136,7 @@ export class ReportsController {
           to,
           limit,
           ...(cursor && { cursor }),
-          ...(req.query.employeeId && {
-            employeeId: String(req.query.employeeId),
-          }),
+          ...getRawSummaryEmployeeScope(req),
         }),
         REPORT_TIMEOUT_MS,
         "Report generation timed out. Please reduce date range.",
@@ -136,9 +175,7 @@ export class ReportsController {
         ReportsRepository.getLedgerSummaryReport({
           from,
           to,
-          ...(req.query.employeeId && {
-            employeeId: String(req.query.employeeId),
-          }),
+          ...getRawSummaryEmployeeScope(req),
         }),
         REPORT_TIMEOUT_MS,
         "Report generation timed out. Please reduce date range.",
@@ -167,9 +204,7 @@ export class ReportsController {
         ReportsRepository.getAttendanceSummaryReport({
           from,
           to,
-          ...(req.query.employeeId && {
-            employeeId: String(req.query.employeeId),
-          }),
+          ...getRawSummaryEmployeeScope(req),
         }),
         REPORT_TIMEOUT_MS,
         "Report generation timed out. Please reduce date range.",
@@ -194,9 +229,7 @@ export class ReportsController {
       const report = await withTimeout(
         ReportsRepository.getAdvanceOutstandingReport({
           ...(salaryType && { salaryType }),
-          ...(req.query.employeeId && {
-            employeeId: String(req.query.employeeId),
-          }),
+          ...getRawSummaryEmployeeScope(req),
         }),
         REPORT_TIMEOUT_MS,
         "Report generation timed out. Please reduce filters.",

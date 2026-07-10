@@ -1,13 +1,12 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
+import { requireActionPermission } from "../../middlewares/action-permission.middleware";
 import { MaintenanceController } from "./maintenance.controller";
 import { sensitiveActionRateLimiter } from "../../middlewares/rateLimit.middleware";
 
 const router = Router();
 
-router.use(authMiddleware, allowRoles(Role.SUPER_ADMIN));
+router.use(authMiddleware, requireActionPermission("backup.manage"));
 
 router.get("/restart/status", MaintenanceController.restartStatus);
 

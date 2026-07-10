@@ -47,6 +47,8 @@ export class AuditLogController {
 
       await AuditLogService.log({
         userId: req.user.id,
+        appUserId: req.user.appUserId ?? undefined,
+        employeeId: req.user.employeeId,
         action: "EXPORT",
         module: "AUDIT_LOG",
         description: "Exported audit logs",

@@ -244,7 +244,9 @@ export class PayrollRepository {
 
     if (
       normalizedSearch === "GENERATED" ||
+      normalizedSearch === "APPROVED" ||
       normalizedSearch === "PAID" ||
+      normalizedSearch === "REVERSED" ||
       normalizedSearch === "SUPERSEDED" ||
       normalizedSearch === "CANCELLED"
     ) {
@@ -342,6 +344,7 @@ export class PayrollRepository {
             designation: true,
             salaryType: true,
             joiningDate: true,
+            role: true,
           },
         },
         payslips: true,
@@ -364,6 +367,7 @@ export class PayrollRepository {
             designation: true,
             salaryType: true,
             joiningDate: true,
+            role: true,
           },
         },
         payslips: true,

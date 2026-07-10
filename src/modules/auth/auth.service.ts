@@ -106,7 +106,7 @@ export class AuthService {
     };
   }
 
-  static async getMe(employeeId: string) {
+  static async getMe(employeeId: string, appUserId?: string) {
     const employee = await prisma.employee.findUnique({
       where: { id: employeeId },
       select: {
@@ -130,6 +130,26 @@ export class AuthService {
       throw new Error("Employee not found");
     }
 
-    return employee;
+    const appUser = appUserId
+      ? await prisma.appUser.findUnique({
+          where: { id: appUserId },
+          select: {
+            id: true,
+            employeeId: true,
+            name: true,
+            email: true,
+            phone: true,
+            status: true,
+            legacyRole: true,
+            lastLoginAt: true,
+            createdAt: true,
+          },
+        })
+      : null;
+
+    return {
+      ...employee,
+      appUser,
+    };
   }
 }

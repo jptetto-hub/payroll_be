@@ -244,6 +244,8 @@ export class AttendanceRepository {
 
   static list(params: {
     employeeId?: string;
+    employeeIds?: string[];
+    employeeWhere?: Prisma.EmployeeWhereInput;
     status?: AttendanceStatus;
     from?: Date;
     to?: Date;
@@ -252,6 +254,12 @@ export class AttendanceRepository {
   }) {
     const where = {
       ...(params.employeeId && { employeeId: params.employeeId }),
+      ...(params.employeeIds?.length && {
+        employeeId: {
+          in: params.employeeIds,
+        },
+      }),
+      ...(params.employeeWhere && { employee: params.employeeWhere }),
       ...(params.status && { status: params.status }),
       ...(params.from &&
         params.to && {
@@ -316,6 +324,8 @@ export class AttendanceRepository {
 
   static listWithCount(params: {
     employeeId?: string;
+    employeeIds?: string[];
+    employeeWhere?: Prisma.EmployeeWhereInput;
     status?: AttendanceStatus;
     from?: Date;
     to?: Date;
@@ -324,6 +334,12 @@ export class AttendanceRepository {
   }) {
     const where = {
       ...(params.employeeId && { employeeId: params.employeeId }),
+      ...(params.employeeIds?.length && {
+        employeeId: {
+          in: params.employeeIds,
+        },
+      }),
+      ...(params.employeeWhere && { employee: params.employeeWhere }),
       ...(params.status && { status: params.status }),
       ...(params.from &&
         params.to && {

@@ -155,8 +155,8 @@ async function testSuperAdminRoutes(superAdminToken) {
     ["GET", "/api/settings"],
     ["GET", "/api/settings/work-hours"],
     ["GET", "/api/scheduler/runs"],
-    ["GET", "/api/test/admin-test"],
-    ["GET", "/api/test/super-admin-test"],
+    ["GET", "/api/users"],
+    ["GET", "/api/roles"],
   ];
 
   console.log("\n--- Super Admin Smoke Tests ---");
@@ -190,8 +190,8 @@ async function testUserRoutes(userToken) {
     ["GET", "/api/employees"],
     ["GET", "/api/audit-logs"],
     ["GET", "/api/settings"],
-    ["GET", "/api/test/admin-test"],
-    ["GET", "/api/test/super-admin-test"],
+    ["GET", "/api/users"],
+    ["GET", "/api/roles"],
   ];
 
   console.log("\n--- User Allowed Route Smoke Tests ---");

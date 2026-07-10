@@ -3,6 +3,7 @@ import { prisma } from "../../config/prisma";
 import { redis } from "../../config/redis";
 import { payrollSchedulerQueue } from "../../jobs/payrollScheduler.queue";
 import { payslipQueue } from "../../jobs/payslip.queue";
+import { HealthService } from "./health.service";
 
 export class HealthController {
   static async system(_req: Request, res: Response) {
@@ -23,7 +24,9 @@ export class HealthController {
     });
   }
 
-  static async queues(_req: Request, res: Response) {
+  static async queues(req: Request, res: Response) {
+    HealthService.assertAuthorized(req.user);
+
     const [schedulerCounts, payslipCounts] = await Promise.all([
       payrollSchedulerQueue.getJobCounts(
         "waiting",
@@ -50,7 +53,9 @@ export class HealthController {
     });
   }
 
-  static async workers(_req: Request, res: Response) {
+  static async workers(req: Request, res: Response) {
+    HealthService.assertAuthorized(req.user);
+
     const workers = await prisma.workerHeartbeat.findMany({
       orderBy: {
         lastSeenAt: "desc",

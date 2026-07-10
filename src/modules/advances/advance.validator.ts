@@ -26,6 +26,23 @@ export const createAdvanceSchema = z.object({
   }),
 });
 
+export const bulkCreateAdvanceSchema = z.object({
+  body: z.object({
+    records: z
+      .array(
+        z.object({
+          employeeId: z.string().uuid("Valid employeeId is required"),
+          amount: amountSchema,
+          date: dateSchema,
+          deductionCycleStartDate: optionalDateSchema,
+          note: z.string().max(250).optional(),
+        }),
+      )
+      .min(1, "At least one advance is required")
+      .max(200, "A maximum of 200 advances can be processed at once"),
+  }),
+});
+
 export const updateAdvanceSchema = z.object({
   body: z
     .object({
@@ -71,6 +88,23 @@ export const upsertManualDeductionSchema = z.object({
   }),
 });
 
+export const bulkUpsertManualDeductionSchema = z.object({
+  body: z.object({
+    records: z
+      .array(
+        z.object({
+          employeeId: z.string().uuid("Valid employeeId is required"),
+          periodStart: dateSchema,
+          periodEnd: dateSchema,
+          amount: amountSchema,
+          note: z.string().max(250).optional(),
+        }),
+      )
+      .min(1, "At least one manual deduction is required")
+      .max(200, "A maximum of 200 manual deductions can be processed at once"),
+  }),
+});
+
 export const advanceDeductionPreviewSchema = z.object({
   body: z.object({
     employeeId: z.string().uuid("Valid employeeId is required"),
@@ -89,6 +123,20 @@ export const deleteAdvanceSchema = z.object({
 
 export const advanceApprovalSchema = z.object({
   body: z.object({
+    reason: z.string().min(5).max(250).optional(),
+  }),
+});
+
+export const bulkAdvanceApprovalSchema = z.object({
+  body: z.object({
+    records: z
+      .array(
+        z.object({
+          advanceId: z.string().uuid("Valid advanceId is required"),
+        }),
+      )
+      .min(1, "At least one advance is required")
+      .max(200, "A maximum of 200 advances can be processed at once"),
     reason: z.string().min(5).max(250).optional(),
   }),
 });

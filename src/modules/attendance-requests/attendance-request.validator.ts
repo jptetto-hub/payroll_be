@@ -60,6 +60,19 @@ export const attendanceRequestDateFilterSchema = z.object({
     from: z.string().regex(dateOnlyRegex).optional(),
     to: z.string().regex(dateOnlyRegex).optional(),
     employeeId: z.union([z.string().uuid(), z.literal("all")]).optional(),
+    employeeIds: z
+      .string()
+      .optional()
+      .transform((value) => value?.trim())
+      .refine(
+        (value) =>
+          !value ||
+          value
+            .split(",")
+            .filter(Boolean)
+            .every((item) => z.string().uuid().safeParse(item).success),
+        "employeeIds must be a comma-separated list of employee UUIDs",
+      ),
     page: z.coerce.number().int().positive().optional(),
     limit: z.coerce.number().int().positive().max(100).optional(),
   }),
@@ -68,7 +81,7 @@ export const attendanceRequestDateFilterSchema = z.object({
 export const attendanceRequestDecisionSchema = z.object({
   body: z
     .object({
-      requestIds: z.array(z.string().uuid()).min(1),
+      requestIds: z.array(z.string().uuid()).min(1).max(100),
       action: z.enum(["APPROVE", "REJECT"]),
       rejectionReason: z.string().min(5).max(250).optional(),
     })

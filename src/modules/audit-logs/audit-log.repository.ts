@@ -85,8 +85,10 @@ export class AuditLogRepository {
     take: number;
     cursor?: string;
     userId?: string;
+    userIds?: string[];
     appUserId?: string;
     employeeId?: string;
+    employeeIds?: string[];
     module?: string;
     action?: AuditAction;
     status?: string;
@@ -95,9 +97,17 @@ export class AuditLogRepository {
     to?: string;
   }) {
     const where: any = {
-      ...(params.userId && { userId: params.userId }),
+      ...(params.userIds?.length
+        ? { userId: { in: params.userIds } }
+        : params.userId
+          ? { userId: params.userId }
+          : {}),
       ...(params.appUserId && { appUserId: params.appUserId }),
-      ...(params.employeeId && { employeeId: params.employeeId }),
+      ...(params.employeeIds?.length
+        ? { employeeId: { in: params.employeeIds } }
+        : params.employeeId
+          ? { employeeId: params.employeeId }
+          : {}),
       ...(params.module && { module: params.module }),
       ...(params.action && { action: params.action }),
       ...(params.status && { status: params.status }),
@@ -205,8 +215,10 @@ export class AuditLogRepository {
     take: number;
     cursor?: string;
     userId?: string;
+    userIds?: string[];
     appUserId?: string;
     employeeId?: string;
+    employeeIds?: string[];
     module?: string;
     action?: AuditAction;
     status?: string;
@@ -215,9 +227,17 @@ export class AuditLogRepository {
     to?: string;
   }) {
     const where: any = {
-      ...(params.userId && { userId: params.userId }),
+      ...(params.userIds?.length
+        ? { userId: { in: params.userIds } }
+        : params.userId
+          ? { userId: params.userId }
+          : {}),
       ...(params.appUserId && { appUserId: params.appUserId }),
-      ...(params.employeeId && { employeeId: params.employeeId }),
+      ...(params.employeeIds?.length
+        ? { employeeId: { in: params.employeeIds } }
+        : params.employeeId
+          ? { employeeId: params.employeeId }
+          : {}),
       ...(params.module && { module: params.module }),
       ...(params.action && { action: params.action }),
       ...(params.status && { status: params.status }),
@@ -324,8 +344,10 @@ export class AuditLogRepository {
 
   static export(params: {
     userId?: string;
+    userIds?: string[];
     appUserId?: string;
     employeeId?: string;
+    employeeIds?: string[];
     module?: string;
     action?: AuditAction;
     status?: string;

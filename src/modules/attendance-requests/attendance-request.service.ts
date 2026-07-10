@@ -14,10 +14,8 @@ import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
 import {
   assertAttendanceApprovalNotLocked,
   assertAttendanceRequestNotLocked,
-  isAttendanceDateLockedByPayroll,
 } from "../../shared/payroll/payroll-lock.util";
 import { CacheService } from "../../utils/cache";
-import { AttendanceRepository } from "../attendance/attendance.repository";
 import { getBusinessDate } from "../../shared/time/business-date.util";
 
 const normalizeDate = (date: string) => {
@@ -179,7 +177,39 @@ const attendanceRequestReadCacheKey = (
   ...parts: Array<string | number | undefined>
 ) => CacheService.buildKey("attendance-requests-read", section, ...parts);
 
+const parseEmployeeIds = (employeeIds?: string) =>
+  employeeIds
+    ?.split(",")
+    .map((item) => item.trim())
+    .filter(Boolean) ?? [];
+
+const getRequestEmployeeLabel = (request: any) => ({
+  employeeId: request?.employeeId,
+  employeeCode: request?.employee?.employeeCode ?? null,
+  employeeName: request?.employee?.name ?? null,
+});
+
+type AttendanceRequestAuthUser = {
+  id: string;
+  role: Role;
+};
+
 export class AttendanceRequestService {
+  private static ensureCanManageRequestForEmployee(
+    employee: { id: string; role: Role },
+    authUser: AttendanceRequestAuthUser,
+  ) {
+    if (authUser.role === Role.USER && employee.id !== authUser.id) {
+      throw new Error("You can manage only your own attendance requests");
+    }
+
+    if (authUser.role === Role.ADMIN && employee.role !== Role.USER) {
+      throw new Error(
+        "ADMIN can manage attendance requests only for USER employees",
+      );
+    }
+  }
+
   static async createRequest(
     data: {
       requests: {
@@ -196,21 +226,18 @@ export class AttendanceRequestService {
         requestedOtOverrideReason?: string | null;
       }[];
     },
-    currentUser: {
-      id: string;
-      role: Role;
-    },
+    currentUser: AttendanceRequestAuthUser,
   ) {
-    if (currentUser.role !== Role.USER) {
-      throw new Error("Only USER can create attendance request");
-    }
-
     const employee = await AttendanceRequestRepository.findEmployee(
       currentUser.id,
     );
 
     if (!employee) {
       throw new Error("Employee not found");
+    }
+
+    if (employee.id !== currentUser.id) {
+      throw new Error("You can create only your own attendance request");
     }
 
     if (employee.status !== "ACTIVE") {
@@ -422,15 +449,20 @@ export class AttendanceRequestService {
 
   static async pendingRequests(query: {
     employeeId?: string;
+    employeeIds?: string;
     from?: string;
     to?: string;
     page?: string | number;
     limit?: string | number;
   }, authUser: { id: string; role: Role }) {
     const { page, limit, skip, take } = getPagination(query);
+    const selectedEmployeeIds = parseEmployeeIds(query.employeeIds);
+    const scopeEmployeeId = selectedEmployeeIds.length
+      ? undefined
+      : query.employeeId;
     const { employeeWhere } = resolveEmployeeScope({
       authUser,
-      employeeId: query.employeeId,
+      employeeId: scopeEmployeeId,
     });
     const from = parseOptionalDate(query.from);
     const to = parseOptionalDate(query.to);
@@ -446,6 +478,7 @@ export class AttendanceRequestService {
     const filters: {
       employeeWhere?: Prisma.EmployeeWhereInput;
       employeeId?: string;
+      employeeIds?: string[];
       from?: Date;
       to?: Date;
     } = {
@@ -455,6 +488,14 @@ export class AttendanceRequestService {
     if (authUser.role === Role.USER) {
       filters.employeeId = authUser.id;
       delete filters.employeeWhere;
+    } else if (selectedEmployeeIds.length > 0) {
+      filters.employeeIds = selectedEmployeeIds;
+      if (authUser.role === Role.ADMIN) {
+        filters.employeeWhere = {
+          ...(filters.employeeWhere ?? {}),
+          role: Role.USER,
+        };
+      }
     } else if (
       authUser.role === Role.SUPER_ADMIN &&
       query.employeeId &&
@@ -469,11 +510,14 @@ export class AttendanceRequestService {
       filters.to = to;
     }
 
+    const employeeScopeKey = selectedEmployeeIds.length
+      ? selectedEmployeeIds.slice().sort().join(",")
+      : query.employeeId || "scope";
     const cacheKey = attendanceRequestReadCacheKey(
       "pending",
       authUser.role,
       authUser.id,
-      query.employeeId || "scope",
+      employeeScopeKey,
       query.from || "all",
       query.to || "all",
       page,
@@ -497,7 +541,8 @@ export class AttendanceRequestService {
     const result = {
       data: {
         overallPendingCount,
-        employeePendingCount: query.employeeId ? overallPendingCount : 0,
+        employeePendingCount:
+          selectedEmployeeIds.length || query.employeeId ? overallPendingCount : 0,
         employeeRangePendingCount: total,
         requestedStatusCounts: statusCounts,
         requests: rangeRequests,
@@ -516,133 +561,185 @@ export class AttendanceRequestService {
       action: "APPROVE" | "REJECT";
       rejectionReason?: string;
     },
-    approvedById: string,
+    authUser: AttendanceRequestAuthUser,
   ) {
-    const uniqueIds = [...new Set(data.requestIds)];
+    const results: Array<{
+      id?: string;
+      requestId?: string;
+      employeeId?: string;
+      employeeCode?: string | null;
+      employeeName?: string | null;
+      status: "SUCCESS" | "SKIPPED" | "FAILED";
+      message: string;
+    }> = [];
+    const seen = new Set<string>();
+    const uniqueIds: string[] = [];
 
-    if (uniqueIds.length !== data.requestIds.length) {
-      throw new Error("Duplicate requestIds are not allowed");
-    }
+    for (const requestId of data.requestIds) {
+      if (seen.has(requestId)) {
+        results.push({
+          requestId,
+          status: "SKIPPED",
+          message: "Duplicate request selection skipped",
+        });
+        continue;
+      }
 
-    const requests = await AttendanceRequestRepository.findManyByIds(uniqueIds);
-
-    if (requests.length !== uniqueIds.length) {
-      throw new Error("One or more attendance requests not found");
-    }
-
-    const nonPending = requests.filter((item) => item.status !== "PENDING");
-
-    if (nonPending.length > 0) {
-      throw new Error("Only pending requests can be approved or rejected");
-    }
-
-    const inactiveEmployees = requests.filter(
-      (item) => item.employee.status !== "ACTIVE",
-    );
-
-    if (inactiveEmployees.length > 0) {
-      throw new Error("Cannot process requests for inactive employees");
+      seen.add(requestId);
+      uniqueIds.push(requestId);
     }
 
     if (data.action === "REJECT") {
       if (!data.rejectionReason || data.rejectionReason.trim().length < 5) {
         throw new Error("rejectionReason is required");
       }
-
-      const result = await AttendanceRequestRepository.rejectMany({
-        requestIds: uniqueIds,
-        approvedById,
-        rejectionReason: data.rejectionReason,
-      });
-
-      invalidateAttendanceCaches();
-
-      return result;
     }
 
-    const attendanceDates = requests.map((request) => request.attendanceDate);
-    const minDate = new Date(
-      Math.min(...attendanceDates.map((date) => date.getTime())),
-    );
-    const maxDate = new Date(
-      Math.max(...attendanceDates.map((date) => date.getTime())),
-    );
-    const [currentAttendances, activePayrolls] = await Promise.all([
-      AttendanceRepository.findByEmployeeAndDates(
-        requests.map((request) => ({
+    const requests = await AttendanceRequestRepository.findManyByIds(uniqueIds);
+    const requestMap = new Map(requests.map((request) => [request.id, request]));
+
+    for (const requestId of uniqueIds) {
+      const request = requestMap.get(requestId);
+
+      if (!request) {
+        results.push({
+          requestId,
+          status: "FAILED",
+          message: "Attendance request not found",
+        });
+        continue;
+      }
+
+      const employeeLabel = getRequestEmployeeLabel(request);
+
+      try {
+        this.ensureCanManageRequestForEmployee(request.employee, authUser);
+
+        if (request.status !== RequestStatus.PENDING) {
+          throw new Error("Only pending requests can be approved or rejected");
+        }
+
+        if (request.employee.status !== "ACTIVE") {
+          throw new Error("Cannot process requests for inactive employees");
+        }
+
+        if (data.action === "REJECT") {
+          await AttendanceRequestRepository.rejectRequest({
+            requestId,
+            approvedById: authUser.id,
+            rejectionReason: data.rejectionReason!.trim(),
+          });
+
+          results.push({
+            id: requestId,
+            requestId,
+            ...employeeLabel,
+            status: "SUCCESS",
+            message: "Attendance request rejected successfully",
+          });
+          continue;
+        }
+
+        await assertAttendanceApprovalNotLocked(
+          request.employeeId,
+          request.attendanceDate,
+        );
+
+        const currentAttendance = await AttendanceRequestRepository.findAttendance(
+          request.employeeId,
+          request.attendanceDate,
+        );
+
+        if (request.requestType === AttendanceRequestType.ADD && currentAttendance) {
+          throw new Error(
+            `Cannot approve ADD request because attendance already exists for ${formatDate(request.attendanceDate)}`,
+          );
+        }
+
+        if (request.requestType === AttendanceRequestType.EDIT && !currentAttendance) {
+          throw new Error(
+            `Cannot approve EDIT request because attendance does not exist for ${formatDate(request.attendanceDate)}`,
+          );
+        }
+
+        if (
+          request.requestType === AttendanceRequestType.EDIT &&
+          currentAttendance?.status === request.requestedStatus &&
+          !requestHasOtChange(request)
+        ) {
+          throw new Error(
+            `Cannot approve because requested status is already applied for ${formatDate(request.attendanceDate)}`,
+          );
+        }
+
+        await AttendanceRequestRepository.approveRequest({
+          requestId,
+          approvedById: authUser.id,
           employeeId: request.employeeId,
-          date: request.attendanceDate,
-        })),
-      ),
-      AttendanceRepository.findActivePayrollLocks({
-        employeeIds: [...new Set(requests.map((request) => request.employeeId))],
-        minDate,
-        maxDate,
-      }),
-    ]);
-    const currentAttendanceMap = new Map(
-      currentAttendances.map((attendance) => [
-        attendanceKey(attendance.employeeId, attendance.date),
-        attendance,
-      ]),
-    );
+          attendanceDate: request.attendanceDate,
+          requestedStatus: request.requestedStatus,
+          requestedCheckInTime: request.requestedCheckInTime,
+          requestedCheckOutTime: request.requestedCheckOutTime,
+          requestedOtStartTime: request.requestedOtStartTime,
+          requestedOtEndTime: request.requestedOtEndTime,
+          requestedOtHours:
+            request.requestedOtHours === null
+              ? null
+              : Number(request.requestedOtHours ?? 0),
+          requestedOtManualOverride: request.requestedOtManualOverride,
+          requestedOtOverrideReason: request.requestedOtOverrideReason,
+        });
 
-    for (const request of requests) {
-      const hasLockedPayroll = activePayrolls.some(
-        (payroll) =>
-          payroll.employeeId === request.employeeId &&
-          isAttendanceDateLockedByPayroll(payroll, request.attendanceDate),
-      );
-
-      if (hasLockedPayroll) {
-        throw new Error(
-          "Cannot approve attendance request because payroll already exists for this attendance period. Cancel or recalculate payroll first.",
-        );
-      }
-
-      const currentAttendance = currentAttendanceMap.get(
-        attendanceKey(request.employeeId, request.attendanceDate),
-      );
-
-      if (request.requestType === "ADD" && currentAttendance) {
-        throw new Error(
-          `Cannot approve ADD request because attendance already exists for ${request.attendanceDate.toISOString().slice(0, 10)}`,
-        );
-      }
-
-      if (request.requestType === "EDIT" && !currentAttendance) {
-        throw new Error(
-          `Cannot approve EDIT request because attendance does not exist for ${request.attendanceDate.toISOString().slice(0, 10)}`,
-        );
-      }
-
-      if (
-        request.requestType === "EDIT" &&
-        currentAttendance?.status === request.requestedStatus &&
-        !requestHasOtChange(request)
-      ) {
-        throw new Error(
-          `Cannot approve because requested status is already applied for ${request.attendanceDate.toISOString().slice(0, 10)}`,
-        );
+        results.push({
+          id: requestId,
+          requestId,
+          ...employeeLabel,
+          status: "SUCCESS",
+          message: "Attendance request approved successfully",
+        });
+      } catch (error) {
+        results.push({
+          id: requestId,
+          requestId,
+          ...employeeLabel,
+          status: "FAILED",
+          message: error instanceof Error ? error.message : "Request failed",
+        });
       }
     }
 
-    const result = await AttendanceRequestRepository.approveMany({
-      requests,
-      approvedById,
-    });
+    const summary = {
+      totalSelected: data.requestIds.length,
+      processed: results.filter((item) => item.status === "SUCCESS").length,
+      skipped: results.filter((item) => item.status === "SKIPPED").length,
+      failed: results.filter((item) => item.status === "FAILED").length,
+    };
 
-    invalidateAttendanceCaches();
+    if (summary.processed > 0) {
+      invalidateAttendanceCaches();
+    }
 
-    return result;
+    return {
+      success: summary.failed === 0,
+      summary,
+      results,
+      count: summary.processed,
+      updatedRequests: { count: summary.processed },
+      attendanceResults: [],
+    };
   }
 
-  static async approveRequest(requestId: string, approvedById: string) {
+  static async approveRequest(
+    requestId: string,
+    authUser: AttendanceRequestAuthUser,
+  ) {
     const request = await AttendanceRequestRepository.findById(requestId);
 
     if (!request) {
       throw new Error("Attendance request not found");
     }
+
+    this.ensureCanManageRequestForEmployee(request.employee, authUser);
 
     if (request.status !== RequestStatus.PENDING) {
       throw new Error("Only pending request can be approved");
@@ -692,7 +789,7 @@ export class AttendanceRequestService {
 
     const result = await AttendanceRequestRepository.approveRequest({
       requestId,
-      approvedById,
+      approvedById: authUser.id,
       employeeId: request.employeeId,
       attendanceDate: request.attendanceDate,
       requestedStatus: request.requestedStatus,
@@ -715,7 +812,7 @@ export class AttendanceRequestService {
 
   static async rejectRequest(
     requestId: string,
-    approvedById: string,
+    authUser: AttendanceRequestAuthUser,
     rejectionReason: string,
   ) {
     const request = await AttendanceRequestRepository.findById(requestId);
@@ -724,13 +821,15 @@ export class AttendanceRequestService {
       throw new Error("Attendance request not found");
     }
 
+    this.ensureCanManageRequestForEmployee(request.employee, authUser);
+
     if (request.status !== RequestStatus.PENDING) {
       throw new Error("Only pending request can be rejected");
     }
 
     const result = await AttendanceRequestRepository.rejectRequest({
       requestId,
-      approvedById,
+      approvedById: authUser.id,
       rejectionReason,
     });
 
@@ -741,15 +840,8 @@ export class AttendanceRequestService {
 
   static async deleteOwnRequest(
     requestId: string,
-    currentUser: {
-      id: string;
-      role: Role;
-    },
+    currentUser: AttendanceRequestAuthUser,
   ) {
-    if (currentUser.role !== Role.USER) {
-      throw new Error("Only USER can delete own attendance request");
-    }
-
     const request = await AttendanceRequestRepository.findById(requestId);
 
     if (!request) {

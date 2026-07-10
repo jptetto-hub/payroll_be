@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { AuditAction } from "@prisma/client";
 import { AttendanceService } from "./attendance.service";
 import { AuditLogService } from "../audit-logs/audit-log.service";
 
@@ -15,6 +16,8 @@ type RangeQuery = {
   to: string;
 };
 
+type AttendanceBatchDecisionAction = "approve" | "reject" | "lock" | "reopen";
+
 const actingUserId = (req: Request) => req.user.appUserId ?? req.user.id;
 
 const auditActor = (req: Request) => ({
@@ -25,10 +28,70 @@ const auditActor = (req: Request) => ({
   skipRelationValidation: true,
 });
 
+const auditActionForDecision = (action: AttendanceBatchDecisionAction) => {
+  if (action === "approve") return AuditAction.APPROVE;
+  if (action === "reject") return AuditAction.REJECT;
+  return AuditAction.UPDATE;
+};
+
 export class AttendanceController {
+  private static async bulkDecision(
+    action: AttendanceBatchDecisionAction,
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await AttendanceService.bulkWorkflowDecision(
+        action,
+        req.body.records,
+        { reason: req.body.reason },
+        req.user,
+        actingUserId(req),
+      );
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: auditActionForDecision(action),
+        module: "ATTENDANCE_BULK_DECISION",
+        newData: {
+          action,
+          reason: req.body.reason,
+          summary: result.summary,
+          results: result.results,
+        },
+      });
+
+      res.json({
+        success: result.success,
+        message: `Bulk attendance ${action} processed`,
+        summary: result.summary,
+        results: result.results,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static bulkApprove(req: Request, res: Response, next: NextFunction) {
+    return AttendanceController.bulkDecision("approve", req, res, next);
+  }
+
+  static bulkReject(req: Request, res: Response, next: NextFunction) {
+    return AttendanceController.bulkDecision("reject", req, res, next);
+  }
+
+  static bulkLock(req: Request, res: Response, next: NextFunction) {
+    return AttendanceController.bulkDecision("lock", req, res, next);
+  }
+
+  static bulkReopen(req: Request, res: Response, next: NextFunction) {
+    return AttendanceController.bulkDecision("reopen", req, res, next);
+  }
+
   static async list(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await AttendanceService.list(req.query, req.user.role);
+      const result = await AttendanceService.list(req.query, req.user);
 
       res.json({
         success: true,
@@ -45,7 +108,7 @@ export class AttendanceController {
     try {
       const result = await AttendanceService.createAttendance(
         req.body,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
       await AuditLogService.log({
@@ -68,7 +131,7 @@ export class AttendanceController {
     try {
       const result = await AttendanceService.bulkAttendance(
         req.body.records,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
       await AuditLogService.log({
@@ -79,14 +142,17 @@ export class AttendanceController {
           count: result.createdCount,
           skippedCount: result.skippedCount,
           conflicts: result.conflicts,
+          summary: result.summary,
         },
       });
       res.status(201).json({
-        success: true,
+        success: result.success,
         message: result.conflictMessage
           ? "Bulk attendance partially processed"
           : "Bulk attendance processed successfully",
         data: result,
+        summary: result.summary,
+        results: result.results,
       });
     } catch (error) {
       next(error);
@@ -152,7 +218,7 @@ export class AttendanceController {
       const result = await AttendanceService.updateAttendance(
         req.params.id,
         req.body,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
       await AuditLogService.log({
@@ -182,7 +248,7 @@ export class AttendanceController {
     try {
       const result = await AttendanceService.deleteAttendance(
         req.params.id,
-        req.user.role,
+        req.user,
       );
       await AuditLogService.log({
         ...auditActor(req),
@@ -206,7 +272,7 @@ export class AttendanceController {
     try {
       const result = await AttendanceService.bulkUpdateAttendance(
         req.body.records,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
       await AuditLogService.log({
@@ -214,16 +280,19 @@ export class AttendanceController {
         action: "UPDATE",
         module: "ATTENDANCE_BULK",
         newData: {
-          count: result.length,
+          count: result.updatedCount,
           attendanceIds: req.body.records.map(
             (record: { attendanceId: string }) => record.attendanceId,
           ),
+          summary: result.summary,
         },
       });
       res.json({
-        success: true,
+        success: result.success,
         message: "Bulk attendance updated successfully",
-        data: result,
+        data: result.records,
+        summary: result.summary,
+        results: result.results,
       });
     } catch (error) {
       next(error);
@@ -234,7 +303,7 @@ export class AttendanceController {
     try {
       const result = await AttendanceService.bulkDeleteAttendance(
         req.body.attendanceIds,
-        req.user.role,
+        req.user,
         req.body.reason,
       );
       await AuditLogService.log({
@@ -266,7 +335,7 @@ export class AttendanceController {
       const result = await AttendanceService.approveAttendance(
         req.params.id,
         req.body,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
 
@@ -297,7 +366,7 @@ export class AttendanceController {
       const result = await AttendanceService.rejectAttendance(
         req.params.id,
         req.body,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
 
@@ -328,7 +397,7 @@ export class AttendanceController {
       const result = await AttendanceService.lockAttendance(
         req.params.id,
         req.body,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
 
@@ -359,7 +428,7 @@ export class AttendanceController {
       const result = await AttendanceService.reopenAttendance(
         req.params.id,
         req.body,
-        req.user.role,
+        req.user,
         actingUserId(req),
       );
 

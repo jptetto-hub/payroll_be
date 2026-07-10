@@ -1,8 +1,11 @@
 import { Router } from "express";
-import { Role } from "@prisma/client";
 import { PayslipController } from "./payslip.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { allowRoles } from "../../middlewares/rbac.middleware";
+import { validate } from "../../middlewares/validate.middleware";
+import { noStore } from "../../middlewares/cacheHeaders.middleware";
+import { sensitiveActionRateLimiter } from "../../middlewares/rateLimit.middleware";
+import { requireActionPermission } from "../../middlewares/action-permission.middleware";
+import { bulkRetryPayslipSchema } from "./payslip.validator";
 
 const router = Router();
 
@@ -10,30 +13,49 @@ router.use(authMiddleware);
 
 router.get(
   "/",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.USER),
+  requireActionPermission("payslip.view"),
   PayslipController.list,
 );
 
-router.get("/my", allowRoles(Role.USER), PayslipController.my);
+router.get(
+  "/my",
+  requireActionPermission("payslip.view"),
+  PayslipController.my,
+);
 
 router.get(
   "/payroll/:payrollId",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("payslip.view"),
   PayslipController.getByPayroll,
 );
 
 router.get(
   "/employee/:employeeId",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("payslip.view"),
   PayslipController.listByEmployee,
 );
 
 router.post(
+  "/bulk/retry",
+  requireActionPermission("payslip.generate"),
+  sensitiveActionRateLimiter,
+  noStore(),
+  validate(bulkRetryPayslipSchema),
+  PayslipController.bulkRetryGeneration,
+);
+
+router.post(
   "/:id/retry",
-  allowRoles(Role.ADMIN, Role.SUPER_ADMIN),
+  requireActionPermission("payslip.generate"),
+  sensitiveActionRateLimiter,
+  noStore(),
   PayslipController.retryGeneration,
 );
 
-router.get("/:id", PayslipController.getById);
+router.get(
+  "/:id",
+  requireActionPermission("payslip.view"),
+  PayslipController.getById,
+);
 
 export default router;

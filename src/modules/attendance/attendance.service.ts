@@ -21,6 +21,7 @@ import { OvertimeService } from "../../services/overtime.service";
 import { AppError } from "../../shared/utils/app-error";
 import { CacheService } from "../../utils/cache";
 import { getBusinessDate } from "../../shared/time/business-date.util";
+import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
@@ -122,8 +123,24 @@ const ensureAllowedEmployeeAccess = (
   currentUserRole: Role,
 ) => {
   if (currentUserRole === Role.ADMIN && targetEmployeeRole !== Role.USER) {
-    throw new Error("ADMIN can manage attendance only for USER employees");
+    throw new Error("ADMIN can access attendance only for USER employees");
   }
+};
+
+type AttendanceAuthUser = {
+  id: string;
+  role: Role;
+};
+
+const ensureWriteAccessToEmployee = (
+  employee: { id: string; role: Role },
+  authUser: AttendanceAuthUser,
+) => {
+  if (authUser.role === Role.USER && employee.id !== authUser.id) {
+    throw new AppError("You can manage only your own attendance", 403);
+  }
+
+  ensureAllowedEmployeeAccess(employee.role, authUser.role);
 };
 
 type AttendanceOtInput = {
@@ -215,6 +232,22 @@ const hasOwn = (value: object, key: string) =>
 const attendanceKey = (employeeId: string, date: Date) =>
   `${employeeId}_${formatDate(date)}`;
 
+const parseEmployeeIds = (value: unknown) => {
+  const rawIds = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(",")
+      : [];
+
+  return [
+    ...new Set(
+      rawIds
+        .map((item) => String(item).trim())
+        .filter((item) => item.length > 0),
+    ),
+  ].slice(0, 100);
+};
+
 const getDateBounds = (dates: Date[]) => ({
   minDate: new Date(Math.min(...dates.map((date) => date.getTime()))),
   maxDate: new Date(Math.max(...dates.map((date) => date.getTime()))),
@@ -262,6 +295,64 @@ const duplicateAttendanceError = () =>
     "Attendance already exists for this employee on this date",
     409,
   );
+
+type BatchResultStatus = "SUCCESS" | "SKIPPED" | "FAILED";
+
+type AttendanceBatchDecisionAction = "approve" | "reject" | "lock" | "reopen";
+
+type AttendanceBatchDecisionRecord = {
+  attendanceId: string;
+  version?: number;
+};
+
+type AttendanceBatchDecisionResult = {
+  attendanceId: string;
+  employeeId: string | null;
+  employeeCode: string | null;
+  employeeName: string | null;
+  status: BatchResultStatus;
+  message: string;
+};
+
+type AttendanceBatchResult = {
+  attendanceId?: string;
+  employeeId: string | null;
+  employeeCode: string | null;
+  employeeName: string | null;
+  status: BatchResultStatus;
+  message: string;
+};
+
+const emptyBatchSummary = (totalSelected: number) => ({
+  totalSelected,
+  processed: 0,
+  skipped: 0,
+  failed: 0,
+});
+
+const toBatchStatus = (error: unknown): BatchResultStatus => {
+  const message = error instanceof Error ? error.message.toLowerCase() : "";
+
+  if (
+    message.includes("locked") ||
+    message.includes("payroll is already generated") ||
+    message.includes("reopen it before editing")
+  ) {
+    return "SKIPPED";
+  }
+
+  return "FAILED";
+};
+
+const toBatchMessage = (error: unknown) =>
+  error instanceof Error ? error.message : "Attendance action failed";
+
+const decisionPastTense = (action: AttendanceBatchDecisionAction) => {
+  if (action === "approve") return "approved";
+  if (action === "reject") return "rejected";
+  if (action === "lock") return "locked";
+  return "reopened";
+};
 
 const assertWorkflowNotLocked = (attendance: { workflowStatus?: unknown }) => {
   if (attendance.workflowStatus === AttendanceWorkflowStatus.LOCKED) {
@@ -329,11 +420,12 @@ const formatDateRanges = (dates: Date[]) => {
 };
 
 export class AttendanceService {
-  static async list(query: any, currentUserRole: Role) {
-    if (currentUserRole === Role.USER) {
-      throw new Error("USER cannot list all attendance");
-    }
-
+  static async list(query: any, authUser: { id: string; role: Role }) {
+    const employeeIds = parseEmployeeIds(query.employeeIds);
+    const { directEmployeeId, employeeWhere } = resolveEmployeeScope({
+      authUser,
+      employeeId: query.employeeId,
+    });
     const fromDate = query.from ? normalizeDate(query.from) : undefined;
     const toDate = query.to ? normalizeDate(query.to) : undefined;
 
@@ -345,11 +437,39 @@ export class AttendanceService {
       ensureValidRange(fromDate, toDate);
     }
 
+    if (employeeIds.length > 0) {
+      if (
+        authUser.role === Role.USER &&
+        employeeIds.some((employeeId) => employeeId !== authUser.id)
+      ) {
+        throw new AppError("You can view only your own attendance", 403);
+      }
+
+      const { page, limit, skip, take } = getPagination(query);
+      const [attendance, total] = await AttendanceRepository.listWithCount({
+        skip,
+        take,
+        employeeIds,
+        employeeWhere:
+          authUser.role === Role.ADMIN ? { role: Role.USER } : employeeWhere,
+        ...(query.status && { status: query.status }),
+        ...(fromDate && { from: fromDate }),
+        ...(toDate && { to: toDate }),
+      });
+
+      return {
+        data: attendance,
+        pagination: buildPaginationMeta(total, page, limit),
+      };
+    }
+
     if (!query.employeeId) {
       const { limit, cursor } = getCursorPagination(query);
       const attendance = await AttendanceRepository.list({
         take: limit + 1,
         ...(cursor && { cursor }),
+        ...(directEmployeeId && { employeeId: directEmployeeId }),
+        employeeWhere,
         ...(query.status && { status: query.status }),
         ...(fromDate && { from: fromDate }),
         ...(toDate && { to: toDate }),
@@ -362,7 +482,8 @@ export class AttendanceService {
     const [attendance, total] = await AttendanceRepository.listWithCount({
       skip,
       take,
-      employeeId: query.employeeId,
+      ...(directEmployeeId && { employeeId: directEmployeeId }),
+      employeeWhere,
       ...(query.status && { status: query.status }),
       ...(fromDate && { from: fromDate }),
       ...(toDate && { to: toDate }),
@@ -380,7 +501,7 @@ export class AttendanceService {
       date: string;
       status: AttendanceStatus;
     } & AttendanceOtInput,
-    currentUserRole: Role,
+    authUser: AttendanceAuthUser,
     actingUserId?: string | null,
   ) {
     const employee = await AttendanceRepository.findEmployee(data.employeeId);
@@ -393,7 +514,7 @@ export class AttendanceService {
       throw new Error("Cannot add attendance for inactive employee");
     }
 
-    ensureAllowedEmployeeAccess(employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(employee, authUser);
 
     const attendanceDate = normalizeDate(data.date);
     ensureNotFutureDate(attendanceDate);
@@ -449,7 +570,7 @@ export class AttendanceService {
       date: string;
       status: AttendanceStatus;
     } & AttendanceOtInput)[],
-    currentUserRole: Role,
+    authUser: AttendanceAuthUser,
     actingUserId?: string | null,
   ) {
     const seen = new Set<string>();
@@ -512,35 +633,54 @@ export class AttendanceService {
       ]),
     );
     const recordsToCreate: typeof normalizedInput = [];
+    const validationResults: AttendanceBatchResult[] = [];
 
     for (const record of normalizedInput) {
       const employee = employeeMap.get(record.employeeId);
 
       if (!employee) {
-        throw new Error(`Employee not found: ${record.employeeId}`);
+        validationResults.push({
+          employeeId: record.employeeId,
+          employeeCode: null,
+          employeeName: null,
+          status: "FAILED",
+          message: `Employee not found: ${record.employeeId}`,
+        });
+        continue;
       }
-
-      if (employee.status !== "ACTIVE") {
-        throw new Error(
-          `Cannot mark attendance for inactive employee: ${employee.employeeCode}`,
-        );
-      }
-
-      ensureAllowedEmployeeAccess(employee.role, currentUserRole);
 
       const attendanceDate = record.attendanceDate;
-      ensureNotFutureDate(attendanceDate);
-      ensureDateOnOrAfterJoining({
-        date: attendanceDate,
-        joiningDate: employee.joiningDate,
-        action: `Attendance date for ${employee.employeeCode}`,
-      });
-      assertNotLockedFromPreloadedPayrolls(
-        record.employeeId,
-        attendanceDate,
-        activePayrolls,
-      );
-      ensureSundayAttendanceIsOtOnly(attendanceDate, record.input);
+
+      try {
+        if (employee.status !== "ACTIVE") {
+          throw new Error(
+            `Cannot mark attendance for inactive employee: ${employee.employeeCode}`,
+          );
+        }
+
+        ensureWriteAccessToEmployee(employee, authUser);
+        ensureNotFutureDate(attendanceDate);
+        ensureDateOnOrAfterJoining({
+          date: attendanceDate,
+          joiningDate: employee.joiningDate,
+          action: `Attendance date for ${employee.employeeCode}`,
+        });
+        assertNotLockedFromPreloadedPayrolls(
+          record.employeeId,
+          attendanceDate,
+          activePayrolls,
+        );
+        ensureSundayAttendanceIsOtOnly(attendanceDate, record.input);
+      } catch (error) {
+        validationResults.push({
+          employeeId: record.employeeId,
+          employeeCode: employee.employeeCode,
+          employeeName: employee.name,
+          status: toBatchStatus(error),
+          message: toBatchMessage(error),
+        });
+        continue;
+      }
 
       const existing = existingMap.get(
         attendanceKey(record.employeeId, attendanceDate),
@@ -566,44 +706,129 @@ export class AttendanceService {
       recordsToCreate.length > 0
         ? await OvertimeService.getSettingsForDateRange(minDate, maxDate)
         : [];
-    const createPayloads = await Promise.all(
-      recordsToCreate.map(async (record) => ({
-        employeeId: record.employeeId,
-        date: record.attendanceDate,
-        status: record.status,
-        createdByUserId: actingUserId ?? null,
-        updatedByUserId: actingUserId ?? null,
-        approvedByUserId: actingUserId ?? null,
-        approvedAt: new Date(),
-        ...(await buildAttendancePayload(
-          record.attendanceDate,
-          record.input,
-          settings,
-        )),
-      })),
-    );
+    const createPayloads: {
+      record: (typeof recordsToCreate)[number];
+      payload: Parameters<typeof AttendanceRepository.create>[0];
+    }[] = [];
+
+    for (const record of recordsToCreate) {
+      const employee = employeeMap.get(record.employeeId);
+
+      try {
+        createPayloads.push({
+          record,
+          payload: {
+            employeeId: record.employeeId,
+            date: record.attendanceDate,
+            status: record.status,
+            createdByUserId: actingUserId ?? null,
+            updatedByUserId: actingUserId ?? null,
+            approvedByUserId: actingUserId ?? null,
+            approvedAt: new Date(),
+            ...(await buildAttendancePayload(
+              record.attendanceDate,
+              record.input,
+              settings,
+            )),
+          },
+        });
+      } catch (error) {
+        validationResults.push({
+          employeeId: record.employeeId,
+          employeeCode: employee?.employeeCode ?? null,
+          employeeName: employee?.name ?? null,
+          status: toBatchStatus(error),
+          message: toBatchMessage(error),
+        });
+      }
+    }
     let results: any[] = [];
+    const concurrentConflictResults: AttendanceBatchResult[] = [];
 
     try {
       results =
         createPayloads.length > 0
-          ? await AttendanceRepository.createMany(createPayloads)
+          ? await AttendanceRepository.createMany(
+              createPayloads.map((item) => item.payload),
+            )
           : [];
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === "P2002"
       ) {
-        throw duplicateAttendanceError();
-      }
+        results = [];
 
-      throw error;
+        for (const item of createPayloads) {
+          const employee = employeeMap.get(item.record.employeeId);
+
+          try {
+            results.push(await AttendanceRepository.create(item.payload));
+          } catch (createError) {
+            if (
+              createError instanceof Prisma.PrismaClientKnownRequestError &&
+              createError.code === "P2002"
+            ) {
+              concurrentConflictResults.push({
+                employeeId: item.record.employeeId,
+                employeeCode: employee?.employeeCode ?? null,
+                employeeName: employee?.name ?? null,
+                status: "SKIPPED",
+                message: `Attendance already exists for ${formatDate(item.record.attendanceDate)}`,
+              });
+              continue;
+            }
+
+            concurrentConflictResults.push({
+              employeeId: item.record.employeeId,
+              employeeCode: employee?.employeeCode ?? null,
+              employeeName: employee?.name ?? null,
+              status: toBatchStatus(createError),
+              message: toBatchMessage(createError),
+            });
+          }
+        }
+      } else {
+        throw error;
+      }
     }
 
     if (results.length > 0) {
       invalidateAttendanceCaches();
     }
 
+    const createdResults: AttendanceBatchResult[] = results.map((attendance) => {
+      const employee = employeeMap.get(attendance.employeeId);
+
+      return {
+        attendanceId: attendance.id,
+        employeeId: attendance.employeeId,
+        employeeCode: employee?.employeeCode ?? null,
+        employeeName: employee?.name ?? null,
+        status: "SUCCESS",
+        message: "Attendance created successfully",
+      };
+    });
+    const skippedResults: AttendanceBatchResult[] = [
+      ...existingDatesByEmployee.entries(),
+    ].flatMap(([employeeId, item]) =>
+      item.dates.map((date) => {
+        const employee = employeeMap.get(employeeId);
+
+        return {
+          employeeId,
+          employeeCode: item.employeeCode,
+          employeeName: employee?.name ?? null,
+          status: "SKIPPED" as const,
+          message: `Attendance already exists for ${formatDate(date)}`,
+        };
+      }),
+    );
+    const nonSuccessResults = [
+      ...validationResults,
+      ...skippedResults,
+      ...concurrentConflictResults,
+    ];
     const conflicts = [...existingDatesByEmployee.values()].map(
       (item) => `${item.employeeCode}: ${formatDateRanges(item.dates)}`,
     );
@@ -613,8 +838,20 @@ export class AttendanceService {
         : null;
 
     return {
+      success:
+        nonSuccessResults.filter((item) => item.status === "FAILED").length === 0,
+      summary: {
+        totalSelected: normalizedInput.length,
+        processed: results.length,
+        skipped: nonSuccessResults.filter((item) => item.status === "SKIPPED")
+          .length,
+        failed: nonSuccessResults.filter((item) => item.status === "FAILED")
+          .length,
+      },
+      results: [...createdResults, ...nonSuccessResults],
       createdCount: results.length,
-      skippedCount: normalizedInput.length - results.length,
+      skippedCount: nonSuccessResults.filter((item) => item.status === "SKIPPED")
+        .length,
       records: results,
       conflictMessage,
       conflicts,
@@ -628,12 +865,14 @@ export class AttendanceService {
     query: any,
   ) {
     if (currentUserRole === Role.USER && employeeId !== currentUserId) {
-      throw new Error("USER can view only own attendance");
+      throw new AppError("You can view only your own attendance", 403);
     }
 
     const { page, limit, skip, take } = getPagination(query);
     const cacheKey = attendanceReadCacheKey(
       "employee",
+      currentUserRole,
+      currentUserId,
       employeeId,
       page,
       limit,
@@ -676,7 +915,7 @@ export class AttendanceService {
     query: any,
   ) {
     if (authUser.role === Role.USER && employeeId !== authUser.id) {
-      throw new Error("USER can view only own attendance");
+      throw new AppError("You can view only your own attendance", 403);
     }
 
     const fromDate = normalizeDate(from);
@@ -687,6 +926,8 @@ export class AttendanceService {
     const { page, limit, skip, take } = getPagination(query);
     const cacheKey = attendanceReadCacheKey(
       "range",
+      authUser.role,
+      authUser.id,
       employeeId,
       formatDate(fromDate),
       formatDate(toDate),
@@ -765,7 +1006,7 @@ export class AttendanceService {
   static async updateAttendance(
     id: string,
     data: { status: AttendanceStatus; version?: number } & AttendanceOtInput,
-    currentUserRole: Role,
+    authUser: AttendanceAuthUser,
     actingUserId?: string | null,
   ) {
     const attendance = await AttendanceRepository.findById(id);
@@ -774,7 +1015,7 @@ export class AttendanceService {
       throw new Error("Attendance record not found");
     }
 
-    ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(attendance.employee, authUser);
     assertWorkflowNotLocked(attendance as any);
 
     ensureNotFutureDate(attendance.date);
@@ -859,7 +1100,7 @@ export class AttendanceService {
   static async approveAttendance(
     id: string,
     data: { version?: number; reason?: string },
-    currentUserRole: Role,
+    authUser: AttendanceAuthUser,
     actingUserId?: string | null,
   ) {
     const attendance = await AttendanceRepository.findById(id);
@@ -868,7 +1109,7 @@ export class AttendanceService {
       throw new Error("Attendance record not found");
     }
 
-    ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(attendance.employee, authUser);
 
     const updated = await AttendanceRepository.updateWorkflow({
       id,
@@ -896,7 +1137,7 @@ export class AttendanceService {
   static async rejectAttendance(
     id: string,
     data: { version?: number; reason?: string },
-    currentUserRole: Role,
+    authUser: AttendanceAuthUser,
     actingUserId?: string | null,
   ) {
     const attendance = await AttendanceRepository.findById(id);
@@ -905,7 +1146,7 @@ export class AttendanceService {
       throw new Error("Attendance record not found");
     }
 
-    ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(attendance.employee, authUser);
     assertWorkflowNotLocked(attendance as any);
     await assertAttendanceNotLocked(attendance.employeeId, attendance.date);
 
@@ -933,7 +1174,7 @@ export class AttendanceService {
   static async lockAttendance(
     id: string,
     data: { version?: number; reason?: string },
-    currentUserRole: Role,
+    authUser: AttendanceAuthUser,
     actingUserId?: string | null,
   ) {
     const attendance = await AttendanceRepository.findById(id);
@@ -942,7 +1183,7 @@ export class AttendanceService {
       throw new Error("Attendance record not found");
     }
 
-    ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(attendance.employee, authUser);
 
     const updated = await AttendanceRepository.updateWorkflow({
       id,
@@ -967,16 +1208,20 @@ export class AttendanceService {
   static async reopenAttendance(
     id: string,
     data: { version?: number; reason?: string },
-    currentUserRole: Role,
+    authUser: AttendanceAuthUser,
     actingUserId?: string | null,
   ) {
+    if (authUser.role !== Role.SUPER_ADMIN) {
+      throw new AppError("Only SUPER_ADMIN can reopen attendance", 403);
+    }
+
     const attendance = await AttendanceRepository.findById(id);
 
     if (!attendance) {
       throw new Error("Attendance record not found");
     }
 
-    ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
+    ensureWriteAccessToEmployee(attendance.employee, authUser);
     await assertAttendanceNotLocked(attendance.employeeId, attendance.date);
 
     const updated = await AttendanceRepository.updateWorkflow({
@@ -999,9 +1244,127 @@ export class AttendanceService {
     return updated;
   }
 
-  static async deleteAttendance(id: string, currentUserRole: Role) {
-    if (currentUserRole !== Role.SUPER_ADMIN) {
-      throw new Error("Only SUPER_ADMIN can delete attendance");
+  static async bulkWorkflowDecision(
+    action: AttendanceBatchDecisionAction,
+    records: AttendanceBatchDecisionRecord[],
+    data: { reason?: string },
+    authUser: AttendanceAuthUser,
+    actingUserId?: string | null,
+  ) {
+    const seen = new Set<string>();
+
+    for (const record of records) {
+      if (seen.has(record.attendanceId)) {
+        throw new AppError(
+          `Duplicate attendanceId in request: ${record.attendanceId}`,
+          400,
+        );
+      }
+
+      seen.add(record.attendanceId);
+    }
+
+    const attendanceIds = records.map((record) => record.attendanceId);
+    const attendances =
+      await AttendanceRepository.findManyByIdsForWrite(attendanceIds);
+    const attendanceMap = new Map(
+      attendances.map((attendance) => [attendance.id, attendance]),
+    );
+    const summary = emptyBatchSummary(records.length);
+    const results: AttendanceBatchDecisionResult[] = [];
+
+    for (const record of records) {
+      const attendance = attendanceMap.get(record.attendanceId);
+
+      if (!attendance) {
+        summary.failed += 1;
+        results.push({
+          attendanceId: record.attendanceId,
+          employeeId: null,
+          employeeCode: null,
+          employeeName: null,
+          status: "FAILED",
+          message: "Attendance record not found",
+        });
+        continue;
+      }
+
+      try {
+        let updated;
+        const decisionData = {
+          version: record.version,
+          reason: data.reason,
+        };
+
+        if (action === "approve") {
+          updated = await this.approveAttendance(
+            record.attendanceId,
+            decisionData,
+            authUser,
+            actingUserId,
+          );
+        } else if (action === "reject") {
+          updated = await this.rejectAttendance(
+            record.attendanceId,
+            decisionData,
+            authUser,
+            actingUserId,
+          );
+        } else if (action === "lock") {
+          updated = await this.lockAttendance(
+            record.attendanceId,
+            decisionData,
+            authUser,
+            actingUserId,
+          );
+        } else {
+          updated = await this.reopenAttendance(
+            record.attendanceId,
+            decisionData,
+            authUser,
+            actingUserId,
+          );
+        }
+
+        summary.processed += 1;
+        results.push({
+          attendanceId: updated.id,
+          employeeId: updated.employeeId,
+          employeeCode: updated.employee.employeeCode,
+          employeeName: updated.employee.name,
+          status: "SUCCESS",
+          message: `Attendance ${decisionPastTense(action)} successfully`,
+        });
+      } catch (error) {
+        const status = toBatchStatus(error);
+
+        if (status === "SKIPPED") {
+          summary.skipped += 1;
+        } else {
+          summary.failed += 1;
+        }
+
+        results.push({
+          attendanceId: record.attendanceId,
+          employeeId: attendance.employeeId,
+          employeeCode: attendance.employee.employeeCode,
+          employeeName: attendance.employee.name,
+          status,
+          message: toBatchMessage(error),
+        });
+      }
+    }
+
+    return {
+      success: summary.failed === 0,
+      summary,
+      results,
+    };
+  }
+
+  static async deleteAttendance(id: string, authUser: AttendanceAuthUser) {
+    if (authUser.role !== Role.SUPER_ADMIN) {
+      throw new AppError("Only SUPER_ADMIN can delete attendance", 403);
     }
 
     const attendance = await AttendanceRepository.findById(id);
@@ -1027,13 +1390,15 @@ export class AttendanceService {
       reason: string;
       version?: number;
     } & AttendanceOtInput)[],
-    currentUserRole: Role,
+    authUser: AttendanceAuthUser,
     actingUserId?: string | null,
   ) {
     const seen = new Set<string>();
     const normalizedRecords: ({
       attendanceId: string;
       status: AttendanceStatus;
+      version?: number;
+      updatedByUserId?: string | null;
     } & Awaited<ReturnType<typeof buildAttendancePayload>>)[] = [];
 
     for (const record of records) {
@@ -1052,10 +1417,30 @@ export class AttendanceService {
     const attendanceMap = new Map(
       attendances.map((attendance) => [attendance.id, attendance]),
     );
-    const missingId = attendanceIds.find((id) => !attendanceMap.has(id));
+    const validationResults: AttendanceBatchResult[] = records
+      .filter((record) => !attendanceMap.has(record.attendanceId))
+      .map((record) => ({
+        attendanceId: record.attendanceId,
+        employeeId: null,
+        employeeCode: null,
+        employeeName: null,
+        status: "FAILED",
+        message: `Attendance record not found: ${record.attendanceId}`,
+      }));
 
-    if (missingId) {
-      throw new Error(`Attendance record not found: ${missingId}`);
+    if (attendances.length === 0) {
+      return {
+        success: false,
+        summary: {
+          totalSelected: records.length,
+          processed: 0,
+          skipped: 0,
+          failed: validationResults.length,
+        },
+        results: validationResults,
+        updatedCount: 0,
+        records: [],
+      };
     }
 
     const { minDate, maxDate } = getDateBounds(
@@ -1073,107 +1458,173 @@ export class AttendanceService {
       OvertimeService.getSettingsForDateRange(minDate, maxDate),
     ]);
 
-    const payloadPromises = records.map(async (record) => {
-      const attendance = attendanceMap.get(record.attendanceId)!;
+    for (const record of records) {
+      const attendance = attendanceMap.get(record.attendanceId);
 
-      ensureAllowedEmployeeAccess(attendance.employee.role, currentUserRole);
-      assertWorkflowNotLocked(attendance as any);
-      ensureNotFutureDate(attendance.date);
-      ensureDateOnOrAfterJoining({
-        date: attendance.date,
-        joiningDate: attendance.employee.joiningDate,
-        action: "Attendance date",
-      });
-      assertNotLockedFromPreloadedPayrolls(
-        attendance.employeeId,
-        attendance.date,
-        activePayrolls,
-      );
-      ensureSundayAttendanceIsOtOnly(attendance.date, {
-        checkInTime: hasOwn(record, "checkInTime")
-          ? record.checkInTime
-          : (attendance as any).checkInTime,
-        checkOutTime: hasOwn(record, "checkOutTime")
-          ? record.checkOutTime
-          : (attendance as any).checkOutTime,
-        otStartTime: hasOwn(record, "otStartTime")
-          ? record.otStartTime
-          : (attendance as any).otStartTime,
-        otEndTime: hasOwn(record, "otEndTime")
-          ? record.otEndTime
-          : (attendance as any).otEndTime,
-        otEntries: hasOwn(record, "otEntries")
-          ? record.otEntries
-          : ((attendance as any).otBreakdown as any)?.entries,
-        otHours: hasOwn(record, "otHours") && record.otHours !== undefined
-          ? record.otHours
-          : Number((attendance as any).otHours ?? 0),
-      }, { allowExplicitOtClear: true });
+      if (!attendance) continue;
 
-      return {
-        attendanceId: record.attendanceId,
-        status: record.status,
-        version: record.version,
-        updatedByUserId: actingUserId ?? null,
-        ...(await buildAttendancePayload(
+      try {
+        ensureWriteAccessToEmployee(attendance.employee, authUser);
+        assertWorkflowNotLocked(attendance as any);
+        ensureNotFutureDate(attendance.date);
+        ensureDateOnOrAfterJoining({
+          date: attendance.date,
+          joiningDate: attendance.employee.joiningDate,
+          action: "Attendance date",
+        });
+        assertNotLockedFromPreloadedPayrolls(
+          attendance.employeeId,
           attendance.date,
-          {
-            checkInTime: hasOwn(record, "checkInTime")
-              ? record.checkInTime
-              : (attendance as any).checkInTime,
-            checkOutTime: hasOwn(record, "checkOutTime")
-              ? record.checkOutTime
-              : (attendance as any).checkOutTime,
-            otStartTime: hasOwn(record, "otStartTime")
-              ? record.otStartTime
-              : (attendance as any).otStartTime,
-            otEndTime: hasOwn(record, "otEndTime")
-              ? record.otEndTime
-              : (attendance as any).otEndTime,
-            otEntries: hasOwn(record, "otEntries")
-              ? record.otEntries
-              : ((attendance as any).otBreakdown as any)?.entries,
-            otHours: hasOwn(record, "otHours") && record.otHours !== undefined
-              ? record.otHours
-              : Number((attendance as any).otHours ?? 0),
-            otManualOverride:
-              record.otManualOverride ??
-              (attendance as any).otManualOverride ??
-              false,
-            otOverrideReason:
-              hasOwn(record, "otOverrideReason")
-                ? record.otOverrideReason
-                : (attendance as any).otOverrideReason ?? null,
-            lateMinutes: hasOwn(record, "lateMinutes")
-              ? record.lateMinutes
-              : Number((attendance as any).lateMinutes ?? 0),
-          },
-          settings,
-        )),
-      };
-    });
+          activePayrolls,
+        );
+        ensureSundayAttendanceIsOtOnly(attendance.date, {
+          checkInTime: hasOwn(record, "checkInTime")
+            ? record.checkInTime
+            : (attendance as any).checkInTime,
+          checkOutTime: hasOwn(record, "checkOutTime")
+            ? record.checkOutTime
+            : (attendance as any).checkOutTime,
+          otStartTime: hasOwn(record, "otStartTime")
+            ? record.otStartTime
+            : (attendance as any).otStartTime,
+          otEndTime: hasOwn(record, "otEndTime")
+            ? record.otEndTime
+            : (attendance as any).otEndTime,
+          otEntries: hasOwn(record, "otEntries")
+            ? record.otEntries
+            : ((attendance as any).otBreakdown as any)?.entries,
+          otHours: hasOwn(record, "otHours") && record.otHours !== undefined
+            ? record.otHours
+            : Number((attendance as any).otHours ?? 0),
+        }, { allowExplicitOtClear: true });
 
-    normalizedRecords.push(...(await Promise.all(payloadPromises)));
+        normalizedRecords.push({
+          attendanceId: record.attendanceId,
+          status: record.status,
+          version: record.version,
+          updatedByUserId: actingUserId ?? null,
+          ...(await buildAttendancePayload(
+            attendance.date,
+            {
+              checkInTime: hasOwn(record, "checkInTime")
+                ? record.checkInTime
+                : (attendance as any).checkInTime,
+              checkOutTime: hasOwn(record, "checkOutTime")
+                ? record.checkOutTime
+                : (attendance as any).checkOutTime,
+              otStartTime: hasOwn(record, "otStartTime")
+                ? record.otStartTime
+                : (attendance as any).otStartTime,
+              otEndTime: hasOwn(record, "otEndTime")
+                ? record.otEndTime
+                : (attendance as any).otEndTime,
+              otEntries: hasOwn(record, "otEntries")
+                ? record.otEntries
+                : ((attendance as any).otBreakdown as any)?.entries,
+              otHours: hasOwn(record, "otHours") && record.otHours !== undefined
+                ? record.otHours
+                : Number((attendance as any).otHours ?? 0),
+              otManualOverride:
+                record.otManualOverride ??
+                (attendance as any).otManualOverride ??
+                false,
+              otOverrideReason:
+                hasOwn(record, "otOverrideReason")
+                  ? record.otOverrideReason
+                  : (attendance as any).otOverrideReason ?? null,
+              lateMinutes: hasOwn(record, "lateMinutes")
+                ? record.lateMinutes
+                : Number((attendance as any).lateMinutes ?? 0),
+            },
+            settings,
+          )),
+        });
+      } catch (error) {
+        validationResults.push({
+          attendanceId: record.attendanceId,
+          employeeId: attendance.employeeId,
+          employeeCode: attendance.employee.employeeCode,
+          employeeName: attendance.employee.name,
+          status: toBatchStatus(error),
+          message: toBatchMessage(error),
+        });
+      }
+    }
 
     const updatedAttendances =
-      await AttendanceRepository.updateMany(normalizedRecords);
-
-    if (updatedAttendances.length !== normalizedRecords.length) {
-      throw staleAttendanceError();
-    }
+      normalizedRecords.length > 0
+        ? await AttendanceRepository.updateMany(normalizedRecords)
+        : [];
 
     invalidateAttendanceCaches();
 
-    return updatedAttendances;
+    const updatedIdSet = new Set(
+      updatedAttendances.map((attendance) => attendance.id),
+    );
+    const successResults: AttendanceBatchResult[] = updatedAttendances.map(
+      (attendance) => {
+        const original = attendanceMap.get(attendance.id);
+
+        return {
+          attendanceId: attendance.id,
+          employeeId: attendance.employeeId,
+          employeeCode: original?.employee.employeeCode ?? null,
+          employeeName: original?.employee.name ?? null,
+          status: "SUCCESS",
+          message: "Attendance updated successfully",
+        };
+      },
+    );
+    const attemptedIdSet = new Set(
+      normalizedRecords.map((record) => record.attendanceId),
+    );
+    const staleResults: AttendanceBatchResult[] = records
+      .filter(
+        (record) =>
+          attemptedIdSet.has(record.attendanceId) &&
+          !updatedIdSet.has(record.attendanceId),
+      )
+      .map((record) => {
+        const attendance = attendanceMap.get(record.attendanceId);
+
+        return {
+          attendanceId: record.attendanceId,
+          employeeId: attendance?.employeeId ?? null,
+          employeeCode: attendance?.employee.employeeCode ?? null,
+          employeeName: attendance?.employee.name ?? null,
+          status: "FAILED",
+          message:
+            "This attendance record was updated by another user. Please refresh and try again.",
+        };
+      });
+
+    return {
+      success:
+        [...validationResults, ...staleResults].filter(
+          (item) => item.status === "FAILED",
+        ).length === 0,
+      summary: {
+        totalSelected: records.length,
+        processed: updatedAttendances.length,
+        skipped: validationResults.filter((item) => item.status === "SKIPPED")
+          .length,
+        failed:
+          validationResults.filter((item) => item.status === "FAILED").length +
+          staleResults.length,
+      },
+      results: [...successResults, ...validationResults, ...staleResults],
+      updatedCount: updatedAttendances.length,
+      records: updatedAttendances,
+    };
   }
 
   static async bulkDeleteAttendance(
     attendanceIds: string[],
-    currentUserRole: Role,
+    authUser: AttendanceAuthUser,
     reason: string,
   ) {
-    if (currentUserRole !== Role.SUPER_ADMIN) {
-      throw new Error("Only SUPER_ADMIN can bulk delete attendance");
+    if (authUser.role !== Role.SUPER_ADMIN) {
+      throw new AppError("Only SUPER_ADMIN can bulk delete attendance", 403);
     }
 
     if (!reason || reason.trim().length < 5) {

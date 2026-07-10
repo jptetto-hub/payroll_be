@@ -12,6 +12,47 @@ import { getCurrentAuditMeta } from "../../shared/audit/audit-context";
 import { normalizeAuditIpAddress } from "../../shared/audit/audit-ip.util";
 import { sanitizeAuditData } from "../../shared/audit/sanitize-audit-data.util";
 
+function normalizeAuditIdList(value: unknown): string[] | undefined {
+  if (Array.isArray(value)) {
+    const ids = value
+      .flatMap((item) => String(item).split(","))
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+    return ids.length ? Array.from(new Set(ids)) : undefined;
+  }
+
+  if (typeof value !== "string") {
+    return undefined;
+  }
+
+  const ids = value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  return ids.length ? Array.from(new Set(ids)) : undefined;
+}
+
+function normalizeAuditFilters(query: any) {
+  const userIds = normalizeAuditIdList(query.userIds);
+  const employeeIds = normalizeAuditIdList(query.employeeIds);
+
+  return {
+    userId: userIds?.length ? undefined : query.userId,
+    userIds,
+    appUserId: query.appUserId,
+    employeeId: employeeIds?.length ? undefined : query.employeeId,
+    employeeIds,
+    module: query.module,
+    action: query.action,
+    status: query.status,
+    search: query.search,
+    from: query.from,
+    to: query.to,
+  };
+}
+
 export class AuditLogService {
   static async create(data: {
     userId?: string | undefined;
@@ -140,15 +181,7 @@ export class AuditLogService {
     const logs = await AuditLogRepository.list({
       take: limit + 1,
       ...(cursor && { cursor }),
-      userId: query.userId,
-      appUserId: query.appUserId,
-      employeeId: query.employeeId,
-      module: query.module,
-      action: query.action,
-      status: query.status,
-      search: query.search,
-      from: query.from,
-      to: query.to,
+      ...normalizeAuditFilters(query),
     });
     const { data, pagination } = buildCursorPaginationMeta(logs, limit);
 
@@ -163,15 +196,7 @@ export class AuditLogService {
     const logs = await AuditLogRepository.listArchive({
       take: limit + 1,
       ...(cursor && { cursor }),
-      userId: query.userId,
-      appUserId: query.appUserId,
-      employeeId: query.employeeId,
-      module: query.module,
-      action: query.action,
-      status: query.status,
-      search: query.search,
-      from: query.from,
-      to: query.to,
+      ...normalizeAuditFilters(query),
     });
     const normalizedLogs = logs.map((log: any) => ({
       ...log,
@@ -190,15 +215,7 @@ export class AuditLogService {
 
   static async export(query: any) {
     return AuditLogRepository.export({
-      userId: query.userId,
-      appUserId: query.appUserId,
-      employeeId: query.employeeId,
-      module: query.module,
-      action: query.action,
-      status: query.status,
-      search: query.search,
-      from: query.from,
-      to: query.to,
+      ...normalizeAuditFilters(query),
     });
   }
 

@@ -1,5 +1,6 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, Role } from "@prisma/client";
 import { prisma } from "../../config/prisma";
+import { AppError } from "../../shared/utils/app-error";
 
 const RETENTION_CLEANUP_ENABLED =
   process.env.RETENTION_CLEANUP_ENABLED === "true";
@@ -16,6 +17,12 @@ function daysAgo(days: number) {
 }
 
 export class MaintenanceService {
+  static assertAuthorized(actor: { role: Role }) {
+    if (actor.role !== Role.SUPER_ADMIN) {
+      throw new AppError("Only SUPER_ADMIN can perform maintenance operations", 403);
+    }
+  }
+
   static async archiveOldAuditLogs() {
     const retentionDays = Number(
       process.env.AUDIT_LOG_ARCHIVE_AFTER_DAYS ||
