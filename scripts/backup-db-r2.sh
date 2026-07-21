@@ -54,6 +54,8 @@ assert_r2_configuration "$R2_ACCOUNT_ID" "$R2_ENDPOINT_URL"
 DATABASE_OPERATION_URL=$(get_database_admin_url)
 DATABASE_TARGET=$(describe_database_target "$DATABASE_OPERATION_URL")
 TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
+DAILY_BACKUP_DATE=$(date -d "yesterday" +"%Y-%m-%d" 2>/dev/null || date -v-1d +"%Y-%m-%d")
+DAILY_BACKUP_TIME=$(date +"%H-%M-%S")
 DAY_OF_WEEK=$(date +"%u")
 DAY_OF_MONTH=$(date +"%d")
 PREVIOUS_ISO_WEEK=$(node -e 'const d = new Date(); d.setDate(d.getDate() - 7); const copy = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); const day = copy.getUTCDay() || 7; copy.setUTCDate(copy.getUTCDate() + 4 - day); const yearStart = new Date(Date.UTC(copy.getUTCFullYear(), 0, 1)); const week = Math.ceil((((copy.getTime() - yearStart.getTime()) / 86400000) + 1) / 7); console.log(`${copy.getUTCFullYear()}-${String(week).padStart(2, "0")}`);')
@@ -163,7 +165,7 @@ do
 done
 
 if [ "$R2_BACKUP_MODE" = "daily" ] || [ "$R2_BACKUP_MODE" = "scheduled" ]; then
-  upload_backup "daily/payroll_${TIMESTAMP}.sql.gz"
+  upload_backup "daily/payroll_${DAILY_BACKUP_DATE}_${DAILY_BACKUP_TIME}.sql.gz"
 fi
 
 if [ "$R2_BACKUP_MODE" = "weekly" ] ||

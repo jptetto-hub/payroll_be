@@ -35,4 +35,29 @@ export class SalaryCalculationController {
       next(error);
     }
   }
+
+  static async lateDeductionPreview(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await SalaryCalculationService.lateDeductionPreview(
+        req.body,
+        {
+          authUser: req.user,
+        },
+      );
+
+      res.json({
+        success: true,
+        message: "Late deduction allocation preview processed",
+        data: result,
+        summary: result.summary,
+        results: result.results,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }

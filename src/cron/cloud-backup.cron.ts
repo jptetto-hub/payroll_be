@@ -3,7 +3,7 @@ import { CloudBackupService } from "../modules/maintenance/cloud-backup.service"
 import { getConfiguredTimezone } from "../config/timezone";
 import { SettingsService } from "../modules/settings/settings.service";
 
-const CRON_EXPRESSION = process.env.R2_BACKUP_CRON || "0 2 * * *";
+const CRON_EXPRESSION = process.env.R2_BACKUP_CRON || "0 0 * * *";
 
 const formatDateInTimezone = (date: Date, timezone: string) => {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -61,23 +61,25 @@ const runStartupCatchUpBackup = async (timezone: string) => {
   }
 
   try {
-    const today = formatDateInTimezone(new Date(), timezone);
+    const yesterdayDate = new Date();
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterday = formatDateInTimezone(yesterdayDate, timezone);
     const backups = await CloudBackupService.listBackups();
-    const hasTodayBackup = backups.objects.some((item) =>
-      item.key.startsWith(`daily/payroll_${today}_`),
+    const hasYesterdayBackup = backups.objects.some((item) =>
+      item.key.startsWith(`daily/payroll_${yesterday}_`),
     );
 
-    if (hasTodayBackup) {
+    if (hasYesterdayBackup) {
       logger.info(
-        { date: today },
-        "R2 startup backup skipped: daily backup already exists",
+        { date: yesterday },
+        "R2 startup backup skipped: previous day backup already exists",
       );
       return;
     }
 
     logger.warn(
-      { date: today },
-      "R2 startup backup catch-up running because today's daily backup is missing",
+      { date: yesterday },
+      "R2 startup backup catch-up running because previous day backup is missing",
     );
     await runScheduledBackup("STARTUP_CATCH_UP");
   } catch (error) {

@@ -100,6 +100,7 @@ export class PayrollController {
           employeeId: req.body.employeeId,
           periodStart: req.body.periodStart,
           periodEnd: req.body.periodEnd,
+          lateDeductionAllocation: req.body.lateDeductionAllocation,
           triggeredBy: req.user.id,
           triggeredAt: new Date().toISOString(),
         },
@@ -113,6 +114,7 @@ export class PayrollController {
             employeeId: req.body.employeeId,
             periodStart: req.body.periodStart,
             periodEnd: req.body.periodEnd,
+            lateDeductionAllocation: req.body.lateDeductionAllocation,
             currentUserRole: req.user.role,
             userId: req.user.id,
             appUserId: req.user.appUserId ?? undefined,
@@ -155,6 +157,7 @@ export class PayrollController {
         employeeId: string;
         periodStart: string;
         periodEnd: string;
+        lateDeductionAllocation?: unknown;
       }[];
       const seenKeys = new Set<string>();
       const results: PayrollBatchResult[] = [];
@@ -234,6 +237,7 @@ export class PayrollController {
               employeeId: record.employeeId,
               periodStart: record.periodStart,
               periodEnd: record.periodEnd,
+              lateDeductionAllocation: record.lateDeductionAllocation,
               triggeredBy: req.user.id,
               triggeredAt: new Date().toISOString(),
             },
@@ -246,6 +250,7 @@ export class PayrollController {
               employeeId: record.employeeId,
               periodStart: record.periodStart,
               periodEnd: record.periodEnd,
+              lateDeductionAllocation: record.lateDeductionAllocation,
               currentUserRole: req.user.role,
               userId: req.user.id,
               appUserId: req.user.appUserId ?? undefined,

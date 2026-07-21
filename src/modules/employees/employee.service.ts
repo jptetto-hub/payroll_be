@@ -9,7 +9,7 @@ import { CacheService } from "../../utils/cache";
 import { env } from "../../config/env";
 
 const EMPLOYEE_OPTIONS_CACHE_TTL = 60 * 5;
-const EMPLOYEE_OPTIONS_CACHE_PREFIX = "employee-options:v2";
+const EMPLOYEE_OPTIONS_CACHE_PREFIX = "employee-options:v3";
 const EMPLOYEE_LIST_CACHE_TTL = 30;
 const EMPLOYEE_LIST_CACHE_PREFIX = "employee-list";
 const EMPLOYEE_DETAIL_CACHE_TTL = 60;
@@ -211,6 +211,7 @@ export class EmployeeService {
           : undefined;
     const department = String(query.department ?? "").trim();
     const designation = String(query.designation ?? "").trim();
+    const employeeIds = normalizeEmployeeIdsQuery(query.employeeIds);
     const scope = this.getReadableEmployeeScope(authUser);
     const key = CacheService.buildKey(
       EMPLOYEE_OPTIONS_CACHE_PREFIX,
@@ -219,6 +220,7 @@ export class EmployeeService {
       search.toLowerCase() || "all",
       department.toLowerCase() || "all",
       designation.toLowerCase() || "all",
+      employeeIds?.join(",") || "all-employees",
       status === null ? "ALL" : status || "ACTIVE",
       limit,
     );
@@ -233,6 +235,7 @@ export class EmployeeService {
       limit,
       department: department || undefined,
       designation: designation || undefined,
+      employeeIds,
       status,
       ...scope,
     });
@@ -243,6 +246,7 @@ export class EmployeeService {
       name: employee.name,
       employeeCode: employee.employeeCode,
       salaryType: employee.salaryType,
+      advanceDeductionMode: employee.advanceDeductionMode,
       status: employee.status,
       role: employee.role,
       department: employee.department,

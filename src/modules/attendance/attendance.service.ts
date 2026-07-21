@@ -156,6 +156,15 @@ type AttendanceOtInput = {
   otManualOverride?: boolean;
   otOverrideReason?: string | null;
   lateMinutes?: number;
+  lateDeductionMode?: "DAILY" | "WEEKLY_BULK";
+  lateAllocationMode?:
+    | "SALARY_ONLY"
+    | "ADVANCE_ONLY"
+    | "SPLIT_BETWEEN_SALARY_AND_ADVANCE";
+  lateDeductionTotal?: number;
+  lateDeductionFromSalary?: number;
+  lateDeductionFromAdvance?: number;
+  lateDeductionMeta?: Record<string, unknown> | null;
 };
 
 const parseOptionalDateTime = (value?: string | Date | null) => {
@@ -218,11 +227,36 @@ const buildAttendancePayload = async (
     }
   }
 
+  const lateDeductionTotal = Number(input.lateDeductionTotal ?? 0);
+  const lateDeductionFromSalary = Number(input.lateDeductionFromSalary ?? 0);
+  const lateDeductionFromAdvance = Number(input.lateDeductionFromAdvance ?? 0);
+
+  if (
+    lateDeductionTotal < 0 ||
+    lateDeductionFromSalary < 0 ||
+    lateDeductionFromAdvance < 0
+  ) {
+    throw new Error("Late deduction amounts cannot be negative");
+  }
+
+  if (
+    lateDeductionFromAdvance >
+    Number((input.lateDeductionMeta as any)?.pendingAdvanceBalance ?? Infinity)
+  ) {
+    throw new Error("Late deduction from advance cannot exceed pending advance balance");
+  }
+
   return {
     checkInTime,
     checkOutTime,
     ...ot,
     lateMinutes,
+    lateDeductionMode: input.lateDeductionMode,
+    lateAllocationMode: input.lateAllocationMode,
+    lateDeductionTotal,
+    lateDeductionFromSalary,
+    lateDeductionFromAdvance,
+    lateDeductionMeta: input.lateDeductionMeta,
   };
 };
 
@@ -1084,6 +1118,24 @@ export class AttendanceService {
           lateMinutes: hasOwn(data, "lateMinutes")
             ? data.lateMinutes
             : Number((attendance as any).lateMinutes ?? 0),
+          lateDeductionMode: hasOwn(data, "lateDeductionMode")
+            ? data.lateDeductionMode
+            : (attendance as any).lateDeductionMode ?? undefined,
+          lateAllocationMode: hasOwn(data, "lateAllocationMode")
+            ? data.lateAllocationMode
+            : (attendance as any).lateAllocationMode ?? undefined,
+          lateDeductionTotal: hasOwn(data, "lateDeductionTotal")
+            ? data.lateDeductionTotal
+            : Number((attendance as any).lateDeductionTotal ?? 0),
+          lateDeductionFromSalary: hasOwn(data, "lateDeductionFromSalary")
+            ? data.lateDeductionFromSalary
+            : Number((attendance as any).lateDeductionFromSalary ?? 0),
+          lateDeductionFromAdvance: hasOwn(data, "lateDeductionFromAdvance")
+            ? data.lateDeductionFromAdvance
+            : Number((attendance as any).lateDeductionFromAdvance ?? 0),
+          lateDeductionMeta: hasOwn(data, "lateDeductionMeta")
+            ? data.lateDeductionMeta
+            : ((attendance as any).lateDeductionMeta as any) ?? null,
         })),
       },
     });
@@ -1535,6 +1587,24 @@ export class AttendanceService {
               lateMinutes: hasOwn(record, "lateMinutes")
                 ? record.lateMinutes
                 : Number((attendance as any).lateMinutes ?? 0),
+              lateDeductionMode: hasOwn(record, "lateDeductionMode")
+                ? record.lateDeductionMode
+                : (attendance as any).lateDeductionMode ?? undefined,
+              lateAllocationMode: hasOwn(record, "lateAllocationMode")
+                ? record.lateAllocationMode
+                : (attendance as any).lateAllocationMode ?? undefined,
+              lateDeductionTotal: hasOwn(record, "lateDeductionTotal")
+                ? record.lateDeductionTotal
+                : Number((attendance as any).lateDeductionTotal ?? 0),
+              lateDeductionFromSalary: hasOwn(record, "lateDeductionFromSalary")
+                ? record.lateDeductionFromSalary
+                : Number((attendance as any).lateDeductionFromSalary ?? 0),
+              lateDeductionFromAdvance: hasOwn(record, "lateDeductionFromAdvance")
+                ? record.lateDeductionFromAdvance
+                : Number((attendance as any).lateDeductionFromAdvance ?? 0),
+              lateDeductionMeta: hasOwn(record, "lateDeductionMeta")
+                ? record.lateDeductionMeta
+                : ((attendance as any).lateDeductionMeta as any) ?? null,
             },
             settings,
           )),

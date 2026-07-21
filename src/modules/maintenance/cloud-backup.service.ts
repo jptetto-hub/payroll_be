@@ -203,20 +203,30 @@ const getBackupDate = (key: string) => {
   return null;
 };
 
-const getRetentionCutoff = (type: BackupType) => {
-  const cutoff = new Date();
-  const value =
-    type === "daily"
-      ? Number(process.env.R2_DAILY_RETENTION_DAYS || 6)
-      : type === "weekly"
-        ? Number(process.env.R2_WEEKLY_RETENTION_WEEKS || 4)
-        : Number(process.env.R2_MONTHLY_RETENTION_MONTHS || 2);
 
-  if (type === "daily") cutoff.setUTCDate(cutoff.getUTCDate() - value);
-  if (type === "weekly") cutoff.setUTCDate(cutoff.getUTCDate() - value * 7);
-  if (type === "monthly") cutoff.setUTCMonth(cutoff.getUTCMonth() - value);
+const getRetentionLimit = (type: BackupType) =>
+  type === "daily"
+    ? Number(process.env.R2_DAILY_RETENTION_DAYS || 6)
+    : type === "weekly"
+      ? Number(process.env.R2_WEEKLY_RETENTION_WEEKS || 4)
+      : Number(process.env.R2_MONTHLY_RETENTION_MONTHS || 2);
 
-  return cutoff;
+const getExpiredByCount = <T extends { type: BackupType; key: string; lastModified: string }>(objects: T[]) => {
+  const expired: T[] = [];
+
+  for (const type of VALID_BACKUP_TYPES) {
+    const typedObjects = objects
+      .filter((item) => item.type === type)
+      .sort((a, b) => {
+        const left = getBackupDate(a.key)?.getTime() ?? new Date(a.lastModified).getTime();
+        const right = getBackupDate(b.key)?.getTime() ?? new Date(b.lastModified).getTime();
+        return right - left;
+      });
+
+    expired.push(...typedObjects.slice(getRetentionLimit(type)));
+  }
+
+  return expired;
 };
 
 export class CloudBackupService {
@@ -295,10 +305,7 @@ export class CloudBackupService {
 
   static async cleanupExpired(params: { confirmation?: unknown; dryRun?: boolean }) {
     const { objects, retention } = await this.listBackups();
-    const expired = objects.filter((item) => {
-      const date = getBackupDate(item.key);
-      return date ? date < getRetentionCutoff(item.type) : false;
-    });
+    const expired = getExpiredByCount(objects);
     const dryRun = params.dryRun !== false;
 
     if (dryRun) {

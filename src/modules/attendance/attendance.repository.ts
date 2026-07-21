@@ -170,6 +170,12 @@ export class AttendanceRepository {
     otOverrideReason?: string | null;
     otBreakdown?: any;
     lateMinutes?: number;
+    lateDeductionMode?: string | null;
+    lateAllocationMode?: string | null;
+    lateDeductionTotal?: number;
+    lateDeductionFromSalary?: number;
+    lateDeductionFromAdvance?: number;
+    lateDeductionMeta?: any;
     createdByUserId?: string | null;
     updatedByUserId?: string | null;
     approvedByUserId?: string | null;
@@ -194,6 +200,12 @@ export class AttendanceRepository {
       otOverrideReason?: string | null;
       otBreakdown?: any;
       lateMinutes?: number;
+      lateDeductionMode?: string | null;
+      lateAllocationMode?: string | null;
+      lateDeductionTotal?: number;
+      lateDeductionFromSalary?: number;
+      lateDeductionFromAdvance?: number;
+      lateDeductionMeta?: any;
       createdByUserId?: string | null;
       updatedByUserId?: string | null;
       approvedByUserId?: string | null;
@@ -218,6 +230,12 @@ export class AttendanceRepository {
     otOverrideReason?: string | null;
     otBreakdown?: any;
     lateMinutes?: number;
+    lateDeductionMode?: string | null;
+    lateAllocationMode?: string | null;
+    lateDeductionTotal?: number;
+    lateDeductionFromSalary?: number;
+    lateDeductionFromAdvance?: number;
+    lateDeductionMeta?: any;
   }) {
     return prisma.attendance.upsert({
       where: {
@@ -237,6 +255,12 @@ export class AttendanceRepository {
         otOverrideReason: data.otOverrideReason,
         otBreakdown: data.otBreakdown,
         lateMinutes: data.lateMinutes,
+        lateDeductionMode: data.lateDeductionMode,
+        lateAllocationMode: data.lateAllocationMode,
+        lateDeductionTotal: data.lateDeductionTotal,
+        lateDeductionFromSalary: data.lateDeductionFromSalary,
+        lateDeductionFromAdvance: data.lateDeductionFromAdvance,
+        lateDeductionMeta: data.lateDeductionMeta,
       }),
       create: data,
     });
@@ -580,6 +604,12 @@ export class AttendanceRepository {
       otOverrideReason?: string | null;
       otBreakdown?: any;
       lateMinutes?: number;
+      lateDeductionMode?: string | null;
+      lateAllocationMode?: string | null;
+      lateDeductionTotal?: number;
+      lateDeductionFromSalary?: number;
+      lateDeductionFromAdvance?: number;
+      lateDeductionMeta?: any;
       version?: number;
       updatedByUserId?: string | null;
     }[],
@@ -601,6 +631,12 @@ export class AttendanceRepository {
         ${record.otOverrideReason ?? null}::text,
         ${JSON.stringify(record.otBreakdown ?? null)}::jsonb,
         ${record.lateMinutes ?? 0}::integer,
+        ${record.lateDeductionMode ?? null}::text,
+        ${record.lateAllocationMode ?? null}::text,
+        ${record.lateDeductionTotal ?? 0}::numeric,
+        ${record.lateDeductionFromSalary ?? 0}::numeric,
+        ${record.lateDeductionFromAdvance ?? 0}::numeric,
+        ${JSON.stringify(record.lateDeductionMeta ?? null)}::jsonb,
         ${record.version ?? null}::integer,
         ${record.updatedByUserId ?? null}::text
       )`,
@@ -619,6 +655,12 @@ export class AttendanceRepository {
         "otOverrideReason" = incoming."otOverrideReason",
         "otBreakdown" = incoming."otBreakdown",
         "lateMinutes" = incoming."lateMinutes",
+        "lateDeductionMode" = incoming."lateDeductionMode",
+        "lateAllocationMode" = incoming."lateAllocationMode",
+        "lateDeductionTotal" = incoming."lateDeductionTotal",
+        "lateDeductionFromSalary" = incoming."lateDeductionFromSalary",
+        "lateDeductionFromAdvance" = incoming."lateDeductionFromAdvance",
+        "lateDeductionMeta" = incoming."lateDeductionMeta",
         "updatedByUserId" = incoming."updatedByUserId",
         "version" = attendance."version" + 1,
         "updatedAt" = CURRENT_TIMESTAMP
@@ -636,6 +678,12 @@ export class AttendanceRepository {
         "otOverrideReason",
         "otBreakdown",
         "lateMinutes",
+        "lateDeductionMode",
+        "lateAllocationMode",
+        "lateDeductionTotal",
+        "lateDeductionFromSalary",
+        "lateDeductionFromAdvance",
+        "lateDeductionMeta",
         "version",
         "updatedByUserId"
       )

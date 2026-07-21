@@ -1,6 +1,21 @@
 import { z } from "zod";
 
 const dateOnlyRegex = /^\d{4}-\d{2}-\d{2}$/;
+const lateDeductionAllocationSchema = z.object({
+  calculationMode: z.enum(["DAILY", "WEEKLY_BULK"]).optional(),
+  allocationMode: z
+    .enum(["SALARY_ONLY", "ADVANCE_ONLY", "SPLIT_BETWEEN_SALARY_AND_ADVANCE"])
+    .optional(),
+  rows: z
+    .array(
+      z.object({
+        employeeId: z.string().uuid("Valid employeeId is required"),
+        salaryDeductionAmount: z.number().min(0).optional(),
+        advanceDeductionAmount: z.number().min(0).optional(),
+      }),
+    )
+    .optional(),
+});
 
 export const generatePayrollSchema = z.object({
   body: z.object({
@@ -9,6 +24,7 @@ export const generatePayrollSchema = z.object({
       .string()
       .regex(dateOnlyRegex, "periodStart must be YYYY-MM-DD"),
     periodEnd: z.string().regex(dateOnlyRegex, "periodEnd must be YYYY-MM-DD"),
+    lateDeductionAllocation: lateDeductionAllocationSchema.optional(),
   }),
 });
 
@@ -24,6 +40,7 @@ export const bulkGeneratePayrollSchema = z.object({
           periodEnd: z
             .string()
             .regex(dateOnlyRegex, "periodEnd must be YYYY-MM-DD"),
+          lateDeductionAllocation: lateDeductionAllocationSchema.optional(),
         }),
       )
       .min(1, "At least one payroll generation record is required")

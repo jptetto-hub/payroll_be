@@ -140,6 +140,7 @@ export class EmployeeRepository {
     department?: string;
     designation?: string;
     status?: EmployeeStatus | null;
+    employeeIds?: string[];
     visibleRoles?: Role[];
     visibleEmployeeId?: string;
   }) {
@@ -152,6 +153,7 @@ export class EmployeeRepository {
           : params.status === null
             ? {}
             : { status: params.status }),
+        ...(params.employeeIds?.length && { id: { in: params.employeeIds } }),
         ...(params.visibleRoles && { role: { in: params.visibleRoles } }),
         ...(params.visibleEmployeeId && { id: params.visibleEmployeeId }),
         ...(params.department && {

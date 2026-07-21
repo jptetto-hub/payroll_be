@@ -32,6 +32,14 @@ const otFieldsSchema = {
   otManualOverride: z.boolean().optional(),
   otOverrideReason: z.string().min(5).max(250).optional().nullable(),
   lateMinutes: z.number().int().min(0).max(1440).optional(),
+  lateDeductionMode: z.enum(["DAILY", "WEEKLY_BULK"]).optional(),
+  lateAllocationMode: z
+    .enum(["SALARY_ONLY", "ADVANCE_ONLY", "SPLIT_BETWEEN_SALARY_AND_ADVANCE"])
+    .optional(),
+  lateDeductionTotal: z.number().min(0).optional(),
+  lateDeductionFromSalary: z.number().min(0).optional(),
+  lateDeductionFromAdvance: z.number().min(0).optional(),
+  lateDeductionMeta: z.record(z.string(), z.unknown()).optional().nullable(),
 };
 
 export const createAttendanceSchema = z.object({

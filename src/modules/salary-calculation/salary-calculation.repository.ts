@@ -1,5 +1,5 @@
 import { prisma } from "../../config/prisma";
-import { PayrollStatus } from "@prisma/client";
+import { PayrollStatus, Role } from "@prisma/client";
 
 export class SalaryCalculationRepository {
   static findEmployee(employeeId: string) {
@@ -14,6 +14,36 @@ export class SalaryCalculationRepository {
         salaryType: true,
         advanceDeductionMode: true,
         joiningDate: true,
+      },
+    });
+  }
+
+  static findEmployeesForPreviewScope(params: {
+    employeeIds?: string[];
+    authUser?: { id: string; role: Role };
+  }) {
+    const employeeIds = params.employeeIds ?? [];
+    const authUser = params.authUser;
+
+    return prisma.employee.findMany({
+      where: {
+        status: "ACTIVE",
+        ...(employeeIds.length > 0 ? { id: { in: employeeIds } } : {}),
+        ...(authUser?.role === Role.USER ? { id: authUser.id } : {}),
+        ...(authUser?.role === Role.ADMIN ? { role: Role.USER } : {}),
+      },
+      select: {
+        id: true,
+        employeeCode: true,
+        name: true,
+        role: true,
+        status: true,
+        salaryType: true,
+        advanceDeductionMode: true,
+        joiningDate: true,
+      },
+      orderBy: {
+        employeeCode: "asc",
       },
     });
   }
@@ -59,6 +89,12 @@ export class SalaryCalculationRepository {
         otOverrideReason: true,
         otBreakdown: true,
         lateMinutes: true,
+        lateDeductionMode: true,
+        lateAllocationMode: true,
+        lateDeductionTotal: true,
+        lateDeductionFromSalary: true,
+        lateDeductionFromAdvance: true,
+        lateDeductionMeta: true,
       },
       orderBy: {
         date: "asc",

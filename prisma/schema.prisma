@@ -232,6 +232,12 @@ model Attendance {
   otOverrideReason  String?
   otBreakdown       Json?
   lateMinutes       Int                      @default(0)
+  lateDeductionMode String?
+  lateAllocationMode String?
+  lateDeductionTotal Decimal                  @default(0) @db.Decimal(12, 2)
+  lateDeductionFromSalary Decimal             @default(0) @db.Decimal(12, 2)
+  lateDeductionFromAdvance Decimal            @default(0) @db.Decimal(12, 2)
+  lateDeductionMeta Json?
   workflowStatus    AttendanceWorkflowStatus @default(APPROVED)
   version           Int                      @default(1)
   createdByUserId   String?

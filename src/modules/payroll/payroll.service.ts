@@ -10,6 +10,7 @@ import {
 } from "@prisma/client";
 import { PayrollRepository } from "./payroll.repository";
 import { SalaryCalculationService } from "../salary-calculation/salary-calculation.service";
+import type { LateDeductionAllocationInput } from "../salary-calculation/salary-calculation.service";
 import { PayslipService } from "../payslips/payslip.service";
 import { payslipQueue } from "../../jobs/payslip.queue";
 import { LedgerService } from "../ledger/ledger.service";
@@ -254,6 +255,85 @@ const settleAdvancesForPayroll = async (
   return settledAdvances;
 };
 
+const settleLateDeductionAdvanceAllocation = async (
+  tx: any,
+  calculation: any,
+  payroll: { id: string; employeeId: string; periodEnd: Date },
+) => {
+  const allocation = calculation.advanceSummary?.lateDeductionAllocation as any;
+  let remainingDeduction = roundMoney(Number(allocation?.advanceDeductionAmount ?? 0));
+  const settledAdvances = [];
+
+  if (remainingDeduction <= 0) {
+    return settledAdvances;
+  }
+
+  const advances = await tx.advancePayment.findMany({
+    where: {
+      employeeId: payroll.employeeId,
+      date: {
+        lte: payroll.periodEnd,
+      },
+      remainingAmount: {
+        gt: 0,
+      },
+      isSettled: false,
+    },
+    orderBy: [{ date: "asc" }, { createdAt: "asc" }],
+  });
+
+  for (const advance of advances) {
+    if (remainingDeduction <= 0) break;
+
+    const previousRemainingAmount = Number(advance.remainingAmount);
+    const appliedAmount = roundMoney(
+      Math.min(previousRemainingAmount, remainingDeduction),
+    );
+    const newRemainingAmount = roundMoney(previousRemainingAmount - appliedAmount);
+
+    if (appliedAmount <= 0) continue;
+
+    await tx.advancePayment.update({
+      where: { id: advance.id },
+      data: {
+        settledAmount: {
+          increment: appliedAmount,
+        },
+        remainingAmount: newRemainingAmount,
+        carryForwardAmount: newRemainingAmount,
+        isSettled: newRemainingAmount <= 0,
+        settlementStatus:
+          newRemainingAmount <= 0
+            ? AdvanceSettlementStatus.SETTLED
+            : AdvanceSettlementStatus.PARTIALLY_SETTLED,
+        lockedByPayrollId: payroll.id,
+      },
+    });
+
+    settledAdvances.push({
+      id: advance.id,
+      employeeId: advance.employeeId,
+      appliedAmount,
+      previousRemainingAmount,
+      previousSettledAmount: Number(advance.settledAmount ?? 0),
+      previousCarryForwardAmount: Number(advance.carryForwardAmount ?? 0),
+      previousSettlementStatus:
+        advance.settlementStatus ?? AdvanceSettlementStatus.UNSETTLED,
+      previousIsSettled: advance.isSettled,
+    });
+    remainingDeduction = roundMoney(remainingDeduction - appliedAmount);
+  }
+
+  if (remainingDeduction > 0) {
+    throw new AppError(
+      "Advance balance changed while applying late deduction allocation. Refresh preview and generate again.",
+      409,
+    );
+  }
+
+  return settledAdvances;
+};
+
 const roundMoney = (amount: number) => Math.round(amount * 100) / 100;
 
 type SourceAdvanceSettlementSnapshot = {
@@ -451,6 +531,7 @@ export class PayrollService {
       periodStart: string;
       periodEnd: string;
       createPayslip?: boolean;
+      lateDeductionAllocation?: LateDeductionAllocationInput;
     },
     authUser: PayrollAuthUser,
     auditContext?: AuditContext,
@@ -504,6 +585,7 @@ export class PayrollService {
           employeeId: employee.id,
           periodStart: data.periodStart,
           periodEnd: data.periodEnd,
+          lateDeductionAllocation: data.lateDeductionAllocation,
         },
         {
           employee,
@@ -614,6 +696,12 @@ export class PayrollService {
           preview,
           payroll.id,
         );
+        const lateAdvanceSettlements =
+          await settleLateDeductionAdvanceAllocation(tx, preview, {
+            id: payroll.id,
+            employeeId: payroll.employeeId,
+            periodEnd: payroll.periodEnd,
+          });
 
         if (preview.advanceSummary.manualDeductionId) {
           await tx.advanceManualDeduction.update({
@@ -685,7 +773,7 @@ export class PayrollService {
               })
             : null;
 
-        if (sourceAdvanceSettlements.length > 0) {
+        if (sourceAdvanceSettlements.length > 0 || lateAdvanceSettlements.length > 0) {
           await tx.payroll.update({
             where: {
               id: payroll.id,
@@ -693,6 +781,7 @@ export class PayrollService {
             data: {
               advanceBreakdown: {
                 ...advanceBreakdown,
+                lateAdvanceSettlements,
                 carryForwardApplied: {
                   ...preview.carryForwardSummary,
                   sourceAdvanceSettlements,
@@ -1062,6 +1151,13 @@ export class PayrollService {
         advanceBreakdown?.carryForwardApplied?.appliedCarryForwards ?? [];
       const sourceAdvanceSettlements =
         advanceBreakdown?.carryForwardApplied?.sourceAdvanceSettlements ?? [];
+      const lateAdvanceSettlements =
+        advanceBreakdown?.lateAdvanceSettlements ?? [];
+      for (const item of lateAdvanceSettlements) {
+        if (item?.id && !previousAdvanceById.has(item.id)) {
+          previousAdvanceById.set(item.id, item);
+        }
+      }
       const reversedAdvances = [];
 
       for (const advance of advancesToReverse) {

@@ -156,6 +156,144 @@ type SalaryPreviewOptions = {
   };
 };
 
+export type LateDeductionCalculationMode = "DAILY" | "WEEKLY_BULK";
+export type LateDeductionAllocationMode =
+  | "SALARY_ONLY"
+  | "ADVANCE_ONLY"
+  | "SPLIT_BETWEEN_SALARY_AND_ADVANCE";
+
+export type LateDeductionAllocationInput = {
+  calculationMode?: LateDeductionCalculationMode;
+  allocationMode?: LateDeductionAllocationMode;
+  rows?: Array<{
+    employeeId: string;
+    salaryDeductionAmount?: number;
+    advanceDeductionAmount?: number;
+  }>;
+};
+
+const normalizeLateAllocationMode = (
+  value?: string,
+): LateDeductionAllocationMode =>
+  value === "ADVANCE_ONLY" ||
+  value === "SPLIT_BETWEEN_SALARY_AND_ADVANCE" ||
+  value === "SALARY_ONLY"
+    ? value
+    : "SALARY_ONLY";
+
+const normalizeLateCalculationMode = (
+  value?: string,
+): LateDeductionCalculationMode =>
+  value === "WEEKLY_BULK" ? "WEEKLY_BULK" : "DAILY";
+
+const getLateAllocationRow = (
+  input: LateDeductionAllocationInput | undefined,
+  employeeId: string,
+) => input?.rows?.find((row) => row.employeeId === employeeId);
+
+const buildLateDeductionAllocation = (params: {
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  salaryType: SalaryType;
+  lateMinutes: number;
+  lateDeductionTotal: number;
+  pendingAdvanceBalance: number;
+  input?: LateDeductionAllocationInput;
+}) => {
+  const calculationMode = normalizeLateCalculationMode(
+    params.input?.calculationMode,
+  );
+  const allocationMode = normalizeLateAllocationMode(
+    params.input?.allocationMode,
+  );
+  const requestedRow = getLateAllocationRow(params.input, params.employeeId);
+  const total = roundMoney(params.lateDeductionTotal);
+  const pendingAdvanceBalance = roundMoney(params.pendingAdvanceBalance);
+  const warnings: string[] = [];
+
+  let requestedSalaryAmount = total;
+  let requestedAdvanceAmount = 0;
+
+  if (allocationMode === "ADVANCE_ONLY") {
+    requestedSalaryAmount = 0;
+    requestedAdvanceAmount = total;
+  } else if (allocationMode === "SPLIT_BETWEEN_SALARY_AND_ADVANCE") {
+    requestedSalaryAmount = roundMoney(
+      Number(requestedRow?.salaryDeductionAmount ?? total),
+    );
+    requestedAdvanceAmount = roundMoney(
+      Number(requestedRow?.advanceDeductionAmount ?? 0),
+    );
+  }
+
+  if (requestedSalaryAmount < 0 || requestedAdvanceAmount < 0) {
+    warnings.push("Late deduction split cannot contain negative amounts.");
+    requestedSalaryAmount = Math.max(requestedSalaryAmount, 0);
+    requestedAdvanceAmount = Math.max(requestedAdvanceAmount, 0);
+  }
+
+  if (allocationMode === "SALARY_ONLY") {
+    requestedSalaryAmount = total;
+    requestedAdvanceAmount = 0;
+  }
+
+  let advanceDeductionAmount = roundMoney(
+    Math.min(requestedAdvanceAmount, pendingAdvanceBalance, total),
+  );
+  let salaryDeductionAmount = roundMoney(
+    Math.min(requestedSalaryAmount, total - advanceDeductionAmount),
+  );
+
+  const requestedTotal = roundMoney(requestedSalaryAmount + requestedAdvanceAmount);
+  if (
+    allocationMode === "SPLIT_BETWEEN_SALARY_AND_ADVANCE" &&
+    requestedTotal !== total
+  ) {
+    warnings.push(
+      `Split amounts must equal late deduction total ${total}. Difference moved to salary deduction.`,
+    );
+  }
+
+  if (requestedAdvanceAmount > pendingAdvanceBalance) {
+    const overflow = roundMoney(requestedAdvanceAmount - pendingAdvanceBalance);
+    warnings.push(
+      `Only ${pendingAdvanceBalance} advance balance is available. ${overflow} must be deducted from salary or change to salary-only.`,
+    );
+  }
+
+  if (allocationMode === "ADVANCE_ONLY" && pendingAdvanceBalance <= 0 && total > 0) {
+    warnings.push(
+      "No advance balance is available. Late deduction was moved to salary.",
+    );
+  }
+
+  const overflowMovedToSalary = roundMoney(total - advanceDeductionAmount - salaryDeductionAmount);
+  salaryDeductionAmount = roundMoney(salaryDeductionAmount + overflowMovedToSalary);
+
+  return {
+    employeeId: params.employeeId,
+    employeeCode: params.employeeCode,
+    employeeName: params.employeeName,
+    salaryType: params.salaryType,
+    calculationMode,
+    allocationMode,
+    lateMinutes: params.lateMinutes,
+    lateDeductionTotal: total,
+    pendingAdvanceBalance,
+    salaryDeductionAmount,
+    advanceDeductionAmount,
+    remainingAdvanceBalance: roundMoney(
+      Math.max(pendingAdvanceBalance - advanceDeductionAmount, 0),
+    ),
+    overflowMovedToSalary: roundMoney(
+      Math.max(total - advanceDeductionAmount - requestedSalaryAmount, 0),
+    ),
+    warnings,
+    status: warnings.length ? "WARNING" : "OK",
+  };
+};
+
 const buildPreviewFromPayrollSnapshot = (
   payroll: any,
   employee: {
@@ -200,6 +338,13 @@ const buildPreviewFromPayrollSnapshot = (
   const otEarnings = toNumber(payroll.otEarnings);
   const lateMinutes = toNumber(payroll.lateMinutes);
   const lateDeduction = toNumber(payroll.lateDeduction);
+  const lateDeductionAllocation = advanceBreakdown.lateDeductionAllocation ?? {};
+  const lateDeductionFromSalary = toNumber(
+    lateDeductionAllocation.salaryDeductionAmount ?? lateDeduction,
+  );
+  const lateDeductionFromAdvance = toNumber(
+    lateDeductionAllocation.advanceDeductionAmount,
+  );
   const advanceDeduction = toNumber(payroll.advanceDeduction);
   const carryForwardApplied = toNumber(payroll.carryForwardApplied);
   const totalDeduction = toNumber(payroll.totalDeduction);
@@ -250,6 +395,12 @@ const buildPreviewFromPayrollSnapshot = (
       manualDeductionId: advanceBreakdown.manualDeductionId ?? null,
       manualDeductionAmount: toNumber(advanceBreakdown.manualDeductionAmount),
       manualOutstandingTotal: toNumber(advanceBreakdown.manualOutstandingTotal),
+      lateDeductionAllocation:
+        advanceBreakdown.lateDeductionAllocation ?? null,
+      lateDeductionFromAdvance,
+      remainingAdvanceBalanceAfterLateDeduction: toNumber(
+        lateDeductionAllocation.remainingAdvanceBalance,
+      ),
     },
     carryForwardSummary: {
       pendingCarryForwards: [],
@@ -280,6 +431,19 @@ const buildPreviewFromPayrollSnapshot = (
       otEarnings,
       lateMinutes,
       lateDeduction,
+      lateDeductionTotal: lateDeduction,
+      lateDeductionFromSalary,
+      lateDeductionFromAdvance,
+      lateDeductionCalculationMode:
+        lateDeductionAllocation.calculationMode ?? "DAILY",
+      lateDeductionAllocationMode:
+        lateDeductionAllocation.allocationMode ?? "SALARY_ONLY",
+      lateDeductionOverflowMovedToSalary: toNumber(
+        lateDeductionAllocation.overflowMovedToSalary,
+      ),
+      remainingAdvanceBalanceAfterLateDeduction: toNumber(
+        lateDeductionAllocation.remainingAdvanceBalance,
+      ),
       advanceDeduction,
       carryForwardApplied,
       totalDeduction,
@@ -297,6 +461,7 @@ export class SalaryCalculationService {
     employeeId: string;
     periodStart: string;
     periodEnd: string;
+    lateDeductionAllocation?: LateDeductionAllocationInput;
   }, options: SalaryPreviewOptions = {}) {
     const timer = new PerformanceTimer("SalaryCalculationService.preview");
     timer.checkpoint("start");
@@ -698,9 +863,66 @@ export class SalaryCalculationService {
     const otHourlyRate =
       otTotalHours > 0 ? roundMoney(otEarnings / otTotalHours) : 0;
     const lateMinutes = segments.reduce((sum, item) => sum + item.lateMinutes, 0);
-    const lateDeduction = roundMoney(
+    let lateDeduction = roundMoney(
       segments.reduce((sum, item) => sum + item.lateDeduction, 0),
     );
+    const savedLateAllocationRows = attendanceRecords.filter(
+      (attendance) =>
+        Number((attendance as any).lateDeductionTotal ?? 0) > 0 ||
+        Number((attendance as any).lateDeductionFromSalary ?? 0) > 0 ||
+        Number((attendance as any).lateDeductionFromAdvance ?? 0) > 0,
+    );
+    const savedLateDeductionTotal = roundMoney(
+      savedLateAllocationRows.reduce(
+        (sum, attendance) =>
+          sum + Number((attendance as any).lateDeductionTotal ?? 0),
+        0,
+      ),
+    );
+    const savedLateDeductionAllocation =
+      !data.lateDeductionAllocation && savedLateAllocationRows.length > 0
+        ? {
+            calculationMode: normalizeLateCalculationMode(
+              (savedLateAllocationRows.find(
+                (attendance) => (attendance as any).lateDeductionMode,
+              ) as any)?.lateDeductionMode,
+            ),
+            allocationMode: normalizeLateAllocationMode(
+              (savedLateAllocationRows.find(
+                (attendance) => (attendance as any).lateAllocationMode,
+              ) as any)?.lateAllocationMode,
+            ),
+            rows: [
+              {
+                employeeId: employee.id,
+                salaryDeductionAmount: roundMoney(
+                  savedLateAllocationRows.reduce(
+                    (sum, attendance) =>
+                      sum +
+                      Number(
+                        (attendance as any).lateDeductionFromSalary ?? 0,
+                      ),
+                    0,
+                  ),
+                ),
+                advanceDeductionAmount: roundMoney(
+                  savedLateAllocationRows.reduce(
+                    (sum, attendance) =>
+                      sum +
+                      Number(
+                        (attendance as any).lateDeductionFromAdvance ?? 0,
+                      ),
+                    0,
+                  ),
+                ),
+              },
+            ],
+          }
+        : undefined;
+
+    if (!data.lateDeductionAllocation && savedLateDeductionTotal > 0) {
+      lateDeduction = savedLateDeductionTotal;
+    }
     const grossSalary = roundMoney(
       standardSalary + otEarnings,
     );
@@ -772,8 +994,27 @@ export class SalaryCalculationService {
       );
     }
 
+    const scheduledAdvanceDeduction = advanceDeduction;
+    const pendingAdvanceBalanceForLate = roundMoney(
+      Math.max(manualOutstandingTotal - scheduledAdvanceDeduction, 0),
+    );
+    const lateDeductionAllocation = buildLateDeductionAllocation({
+      employeeId: employee.id,
+      employeeCode: employee.employeeCode,
+      employeeName: employee.name,
+      salaryType: employee.salaryType,
+      lateMinutes,
+      lateDeductionTotal: lateDeduction,
+      pendingAdvanceBalance: pendingAdvanceBalanceForLate,
+      input: data.lateDeductionAllocation ?? savedLateDeductionAllocation,
+    });
+    const lateDeductionFromSalary =
+      lateDeductionAllocation.salaryDeductionAmount;
+    const lateDeductionFromAdvance =
+      lateDeductionAllocation.advanceDeductionAmount;
+
     let remainingGrossForCarryForward = roundMoney(
-      grossSalary - lateDeduction - advanceDeduction,
+      grossSalary - lateDeductionFromSalary - advanceDeduction,
     );
     let carryForwardApplied = 0;
     const appliedCarryForwards = [];
@@ -817,7 +1058,7 @@ export class SalaryCalculationService {
 
     carryForwardApplied = roundMoney(carryForwardApplied);
     const totalDeduction = roundMoney(
-      advanceDeduction + carryForwardApplied + lateDeduction,
+      advanceDeduction + carryForwardApplied + lateDeductionFromSalary,
     );
     const rawFinalSalary = roundMoney(grossSalary - totalDeduction);
     const finalSalary =
@@ -862,6 +1103,10 @@ export class SalaryCalculationService {
         manualDeductionId: (manualDeduction as any)?.id ?? null,
         manualDeductionAmount: manualRequestedDeduction,
         manualOutstandingTotal,
+        lateDeductionAllocation,
+        lateDeductionFromAdvance,
+        remainingAdvanceBalanceAfterLateDeduction:
+          lateDeductionAllocation.remainingAdvanceBalance,
       },
       carryForwardSummary: {
         pendingCarryForwards: eligibleCarryForwards,
@@ -891,6 +1136,15 @@ export class SalaryCalculationService {
         otEarnings,
         lateMinutes,
         lateDeduction,
+        lateDeductionTotal: lateDeduction,
+        lateDeductionFromSalary,
+        lateDeductionFromAdvance,
+        lateDeductionCalculationMode: lateDeductionAllocation.calculationMode,
+        lateDeductionAllocationMode: lateDeductionAllocation.allocationMode,
+        lateDeductionOverflowMovedToSalary:
+          lateDeductionAllocation.overflowMovedToSalary,
+        remainingAdvanceBalanceAfterLateDeduction:
+          lateDeductionAllocation.remainingAdvanceBalance,
         advanceDeduction,
         carryForwardApplied,
         totalDeduction,
@@ -912,6 +1166,7 @@ export class SalaryCalculationService {
       employeeId: string;
       periodStart: string;
       periodEnd: string;
+      lateDeductionAllocation?: LateDeductionAllocationInput;
     }>;
   }, options: { authUser?: { id: string; role: Role } } = {}) {
     const results: Array<{
@@ -970,6 +1225,125 @@ export class SalaryCalculationService {
 
     const summary = {
       totalSelected: data.records.length,
+      processed: results.filter((item) => item.status === "SUCCESS").length,
+      skipped: results.filter((item) => item.status === "SKIPPED").length,
+      failed: results.filter((item) => item.status === "FAILED").length,
+    };
+
+    return {
+      success: summary.failed === 0,
+      summary,
+      results,
+    };
+  }
+
+  static async lateDeductionPreview(data: {
+    employeeIds?: string[];
+    periodStart: string;
+    periodEnd: string;
+    calculationMode: LateDeductionCalculationMode;
+    allocationMode: LateDeductionAllocationMode;
+    rows?: Array<{
+      employeeId: string;
+      salaryDeductionAmount?: number;
+      advanceDeductionAmount?: number;
+    }>;
+  }, options: { authUser?: { id: string; role: Role } } = {}) {
+    const employees =
+      await SalaryCalculationRepository.findEmployeesForPreviewScope({
+        employeeIds: data.employeeIds,
+        authUser: options.authUser,
+      });
+    const selectedIds = data.employeeIds ?? [];
+    const results: Array<{
+      employeeId: string | null;
+      employeeCode: string | null;
+      employeeName: string | null;
+      status: "SUCCESS" | "SKIPPED" | "FAILED";
+      message: string;
+      row?: unknown;
+    }> = [];
+
+    for (const employeeId of selectedIds) {
+      if (employees.some((employee) => employee.id === employeeId)) continue;
+
+      results.push({
+        employeeId,
+        employeeCode: null,
+        employeeName: null,
+        status: "FAILED",
+        message: "Employee is not available in your allowed scope",
+      });
+    }
+
+    for (const employee of employees) {
+      try {
+        const preview = await this.preview(
+          {
+            employeeId: employee.id,
+            periodStart: data.periodStart,
+            periodEnd: data.periodEnd,
+            lateDeductionAllocation: {
+              calculationMode: data.calculationMode,
+              allocationMode: data.allocationMode,
+              rows: data.rows,
+            },
+          },
+          {
+            ...options,
+            employee,
+            skipActivePayrollSnapshot: true,
+          },
+        );
+        const allocation = preview.advanceSummary.lateDeductionAllocation as any;
+        const status = allocation?.warnings?.length ? "SKIPPED" : "SUCCESS";
+
+        results.push({
+          employeeId: employee.id,
+          employeeCode: employee.employeeCode,
+          employeeName: employee.name,
+          status,
+          message: allocation?.warnings?.join(" ") || "Late deduction allocation ready",
+          row: {
+            employeeId: employee.id,
+            employeeCode: employee.employeeCode,
+            name: employee.name,
+            salaryType: employee.salaryType,
+            lateDays: preview.salaryBreakdown.filter(
+              (segment) => Number(segment.lateMinutes ?? 0) > 0,
+            ).length,
+            totalLateMinutes: preview.result.lateMinutes ?? 0,
+            calculatedLateDeduction:
+              preview.result.lateDeductionTotal ?? preview.result.lateDeduction ?? 0,
+            pendingAdvanceBalance: allocation?.pendingAdvanceBalance ?? 0,
+            salaryDeductionAmount: allocation?.salaryDeductionAmount ?? 0,
+            advanceDeductionAmount: allocation?.advanceDeductionAmount ?? 0,
+            remainingAdvanceBalance:
+              allocation?.remainingAdvanceBalance ?? 0,
+            overflowMovedToSalary:
+              allocation?.overflowMovedToSalary ?? 0,
+            calculationMode: allocation?.calculationMode ?? data.calculationMode,
+            allocationMode: allocation?.allocationMode ?? data.allocationMode,
+            warning: allocation?.warnings?.join(" ") || "",
+            status: allocation?.status ?? "OK",
+          },
+        });
+      } catch (error) {
+        results.push({
+          employeeId: employee.id,
+          employeeCode: employee.employeeCode,
+          employeeName: employee.name,
+          status: "FAILED",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Late deduction preview failed",
+        });
+      }
+    }
+
+    const summary = {
+      totalSelected: selectedIds.length || employees.length,
       processed: results.filter((item) => item.status === "SUCCESS").length,
       skipped: results.filter((item) => item.status === "SKIPPED").length,
       failed: results.filter((item) => item.status === "FAILED").length,

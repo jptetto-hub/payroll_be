@@ -5,6 +5,7 @@ import {
 } from "@prisma/client";
 import { SchedulerRepository } from "../modules/scheduler/scheduler.repository";
 import { PayrollService } from "../modules/payroll/payroll.service";
+import type { LateDeductionAllocationInput } from "../modules/salary-calculation/salary-calculation.service";
 
 type SinglePayrollGenerationJob = {
   runId: string;
@@ -15,6 +16,7 @@ type SinglePayrollGenerationJob = {
   userId: string;
   appUserId?: string;
   ipAddress?: string;
+  lateDeductionAllocation?: LateDeductionAllocationInput;
 };
 
 export class SinglePayrollGenerationProcessor {
@@ -30,6 +32,7 @@ export class SinglePayrollGenerationProcessor {
           employeeId: data.employeeId,
           periodStart: data.periodStart,
           periodEnd: data.periodEnd,
+          lateDeductionAllocation: data.lateDeductionAllocation,
         },
         {
           id: data.userId,
