@@ -8,12 +8,14 @@ source "$SCRIPT_DIR/db-common.sh"
 umask 077
 
 require_command aws
+require_command grep
 require_command gzip
 require_command node
 require_command psql
 require_command sed
 
 PSQL_BIN=$(resolve_pg_command psql)
+PRISMA_BIN="$BACKEND_DIR/node_modules/.bin/prisma"
 R2_ACCOUNT_ID=${R2_ACCOUNT_ID:-$(get_env_value R2_ACCOUNT_ID)}
 R2_ACCESS_KEY_ID=${R2_ACCESS_KEY_ID:-$(get_env_value R2_ACCESS_KEY_ID)}
 R2_SECRET_ACCESS_KEY=${R2_SECRET_ACCESS_KEY:-$(get_env_value R2_SECRET_ACCESS_KEY)}
@@ -56,6 +58,11 @@ if [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
   exit 1
 fi
 
+if [ ! -x "$PRISMA_BIN" ]; then
+  echo "Prisma CLI is missing: $PRISMA_BIN"
+  exit 1
+fi
+
 export AWS_ACCESS_KEY_ID=$R2_ACCESS_KEY_ID
 export AWS_SECRET_ACCESS_KEY=$R2_SECRET_ACCESS_KEY
 export AWS_DEFAULT_REGION=$R2_REGION
@@ -83,6 +90,12 @@ aws \
 
 gzip -t "$BACKUP_FILE"
 
+if ! gzip -dc "$BACKUP_FILE" |
+  grep -F 'CREATE TABLE public._prisma_migrations' >/dev/null; then
+  echo "R2 restore blocked: backup does not contain the Prisma migration table"
+  exit 1
+fi
+
 if [ "${SKIP_PRE_RESTORE_BACKUP:-}" != "true" ]; then
   echo "Creating a local safety backup before R2 restore..."
   bash "$SCRIPT_DIR/backup-db.sh"
@@ -91,14 +104,61 @@ else
 fi
 
 echo "Restoring s3://$R2_BUCKET/$OBJECT_KEY into $DATABASE_TARGET..."
-gzip -dc "$BACKUP_FILE" |
-  sed \
-    -e '/^DROP SCHEMA \(IF EXISTS \)\{0,1\}public;$/d' \
-    -e '/^CREATE SCHEMA public;$/d' |
+{
+  # A snapshot can predate the live schema. Remove all current application
+  # tables and enums inside the same transaction before replaying the dump.
+  # This preserves the public schema itself (including its Supabase grants)
+  # while preventing newer foreign keys from blocking older DROP statements.
+  printf '%s\n' \
+    'DO $restore$' \
+    'DECLARE' \
+    '  object_name text;' \
+    'BEGIN' \
+    '  FOR object_name IN' \
+    '    SELECT tablename' \
+    '    FROM pg_catalog.pg_tables' \
+    "    WHERE schemaname = 'public'" \
+    '  LOOP' \
+    "    EXECUTE format('DROP TABLE IF EXISTS public.%I CASCADE', object_name);" \
+    '  END LOOP;' \
+    'END' \
+    '$restore$;' \
+    'DO $restore$' \
+    'DECLARE' \
+    '  object_name text;' \
+    'BEGIN' \
+    '  FOR object_name IN' \
+    '    SELECT type_name.typname' \
+    '    FROM pg_catalog.pg_type AS type_name' \
+    '    JOIN pg_catalog.pg_namespace AS type_schema' \
+    '      ON type_schema.oid = type_name.typnamespace' \
+    "    WHERE type_schema.nspname = 'public'" \
+    "      AND type_name.typtype IN ('d', 'e')" \
+    '      AND NOT EXISTS (' \
+    '        SELECT 1' \
+    '        FROM pg_catalog.pg_depend AS dependency' \
+    '        WHERE dependency.classid = type_name.tableoid' \
+    '          AND dependency.objid = type_name.oid' \
+    "          AND dependency.deptype = 'e'" \
+    '      )' \
+    '  LOOP' \
+    "    EXECUTE format('DROP TYPE IF EXISTS public.%I CASCADE', object_name);" \
+    '  END LOOP;' \
+    'END' \
+    '$restore$;'
+
+  gzip -dc "$BACKUP_FILE" |
+    sed \
+      -e '/^DROP SCHEMA \(IF EXISTS \)\{0,1\}public;$/d' \
+      -e '/^CREATE SCHEMA public;$/d'
+} |
   "$PSQL_BIN" \
     "$DATABASE_OPERATION_URL" \
     --set ON_ERROR_STOP=on \
     --single-transaction
+
+echo "Applying pending Prisma migrations..."
+DATABASE_URL="$DATABASE_OPERATION_URL" "$PRISMA_BIN" migrate deploy
 
 "$PSQL_BIN" \
   "$DATABASE_OPERATION_URL" \
@@ -113,7 +173,10 @@ BEGIN
     'AdvancePayment',
     'Attendance',
     'Payroll',
-    'Payslip'
+    'Payslip',
+    'AppUser',
+    'RoleDefinition',
+    'Permission'
   ]
   LOOP
     IF to_regclass(format('public.%I', table_name)) IS NULL THEN
