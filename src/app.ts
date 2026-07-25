@@ -16,6 +16,7 @@ import authRoutes from "./modules/auth/auth.routes";
 import userRoutes from "./modules/users/user.routes";
 import roleRoutes from "./modules/roles/role.routes";
 import employeeRoutes from "./modules/employees/employee.routes";
+import organizationRoutes from "./modules/organization/organization.routes";
 import salaryHistoryRoutes from "./modules/salary-history/salary-history.routes";
 import attendanceRoutes from "./modules/attendance/attendance.routes";
 import attendanceRequestRoutes from "./modules/attendance-requests/attendance-request.routes";
@@ -142,6 +143,8 @@ app.use("/api/users", userRoutes);
 app.use("/api/roles", roleRoutes);
 
 app.use("/api/employees", employeeRoutes);
+
+app.use("/api/organization", organizationRoutes);
 
 app.use(
   "/api/salary-history",

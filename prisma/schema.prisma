@@ -16,6 +16,8 @@ model Employee {
   address                 String?
   designation             String?
   department              String?
+  departmentId            String?
+  designationId           String?
   joiningDate             DateTime
   salaryType              SalaryType
   advanceDeductionMode    AdvanceDeductionMode     @default(AUTO)
@@ -39,6 +41,8 @@ model Employee {
   payslips                Payslip[]
   salaryHistories         SalaryHistory[]
   appUsers                AppUser[]
+  departmentRecord        Department?             @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  designationRecord       Designation?            @relation(fields: [designationId], references: [id], onDelete: SetNull)
 
   @@index([role])
   @@index([status])
@@ -47,8 +51,45 @@ model Employee {
   @@index([status, salaryType])
   @@index([status, employeeCode])
   @@index([status, name])
+  @@index([departmentId])
+  @@index([designationId])
   @@index([name])
   @@index([createdAt])
+}
+
+model Department {
+  id           String        @id @default(uuid())
+  name         String        @unique
+  description  String?
+  isActive     Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  designations Designation[]
+  employees    Employee[]
+
+  @@index([isActive])
+  @@index([name])
+}
+
+model Designation {
+  id                  String        @id @default(uuid())
+  departmentId        String
+  parentDesignationId String?
+  name                String
+  description         String?
+  isActive            Boolean       @default(true)
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+  department          Department    @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  parentDesignation   Designation?  @relation("DesignationHierarchy", fields: [parentDesignationId], references: [id], onDelete: SetNull)
+  childDesignations   Designation[] @relation("DesignationHierarchy")
+  employees           Employee[]
+
+  @@unique([departmentId, name])
+  @@index([departmentId])
+  @@index([parentDesignationId])
+  @@index([isActive])
+  @@index([name])
 }
 
 model AppUser {
@@ -621,14 +662,23 @@ model AuditLogArchive {
 }
 
 model SystemSetting {
-  id                   String       @id @default(uuid())
-  weekStartsOn         WeekStartsOn @default(MONDAY)
-  monthlyPayrollDay    Int?
-  autoPayrollEnabled   Boolean      @default(true)
-  organizationTimezone String       @default("UTC")
-  rolePermissions      Json         @default("{}")
-  createdAt            DateTime     @default(now())
-  updatedAt            DateTime     @updatedAt
+  id                          String            @id @default(uuid())
+  weekStartsOn                WeekStartsOn      @default(MONDAY)
+  monthlyPayrollDay           Int?
+  autoPayrollEnabled          Boolean           @default(true)
+  organizationTimezone        String            @default("UTC")
+  dateSelectionMode           DateSelectionMode @default(DEFAULT)
+  auditLogRetentionDays       Int?
+  schedulerRetentionDays      Int?
+  retentionAutoCleanupEnabled Boolean           @default(false)
+  remoteBackupDeleteEnabled   Boolean           @default(false)
+  backupAutoEnabled           Boolean           @default(true)
+  dailyBackupRetention        Int               @default(10)
+  weeklyBackupRetention       Int               @default(6)
+  monthlyBackupRetention      Int               @default(4)
+  rolePermissions             Json              @default("{}")
+  createdAt                   DateTime           @default(now())
+  updatedAt                   DateTime           @updatedAt
 }
 
 model WorkHourSetting {
@@ -790,6 +840,11 @@ enum LedgerType {
 enum WeekStartsOn {
   MONDAY
   SUNDAY
+}
+
+enum DateSelectionMode {
+  DEFAULT
+  CUSTOM
 }
 
 enum AuditAction {

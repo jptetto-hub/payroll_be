@@ -1,6 +1,7 @@
 import { Prisma, Role } from "@prisma/client";
 import { prisma } from "../../config/prisma";
 import { AppError } from "../../shared/utils/app-error";
+import { SettingsService } from "../settings/settings.service";
 
 const RETENTION_CLEANUP_ENABLED =
   process.env.RETENTION_CLEANUP_ENABLED === "true";
@@ -107,12 +108,7 @@ export class MaintenanceService {
     };
   }
 
-  static async cleanupOldSchedulerRuns() {
-    const retentionDays = Number(
-      process.env.SCHEDULER_RUN_RETENTION_DAYS ||
-        process.env.SCHEDULER_ITEM_RETENTION_DAYS ||
-        30,
-    );
+  static async cleanupOldSchedulerRuns(retentionDays = 30) {
     const cutoffDate = daysAgo(retentionDays);
 
     const runResult = await prisma.schedulerRun.deleteMany({
@@ -139,20 +135,96 @@ export class MaintenanceService {
     };
   }
 
-  static async runCleanup() {
-    if (!RETENTION_CLEANUP_ENABLED) {
+  static async deleteOldAuditLogs(retentionDays: number) {
+    const cutoffDate = daysAgo(retentionDays);
+    const [activeLogs, archivedLogs] = await prisma.$transaction([
+      prisma.auditLog.deleteMany({
+        where: { createdAt: { lt: cutoffDate } },
+      }),
+      prisma.auditLogArchive.deleteMany({
+        where: { originalCreatedAt: { lt: cutoffDate } },
+      }),
+    ]);
+
+    return {
+      deletedActiveLogs: activeLogs.count,
+      deletedArchivedLogs: archivedLogs.count,
+      retentionDays,
+      cutoffDate,
+    };
+  }
+
+  static async deleteAllAuditLogs() {
+    const [activeLogs, archivedLogs] = await prisma.$transaction([
+      prisma.auditLog.deleteMany(),
+      prisma.auditLogArchive.deleteMany(),
+    ]);
+
+    return {
+      deletedActiveLogs: activeLogs.count,
+      deletedArchivedLogs: archivedLogs.count,
+      retentionDays: 0,
+      policy: "DELETE_ALL",
+    };
+  }
+
+  static async deleteAllCompletedSchedulerRuns() {
+    const result = await prisma.schedulerRun.deleteMany({
+      where: {
+        status: {
+          in: ["COMPLETED", "FAILED", "PARTIAL_SUCCESS"],
+        },
+      },
+    });
+
+    return {
+      deletedRuns: result.count,
+      retentionDays: 0,
+      policy: "DELETE_ALL_COMPLETED_HISTORY",
+    };
+  }
+
+  static async runCleanup(options: { force?: boolean } = {}) {
+    const setting = await SettingsService.getSystemSettingCached();
+    const autoEnabled =
+      setting.retentionAutoCleanupEnabled ?? RETENTION_CLEANUP_ENABLED;
+
+    if (!options.force && !autoEnabled) {
       return {
         enabled: false,
         message:
-          "Retention cleanup is disabled. Set RETENTION_CLEANUP_ENABLED=true to enable it.",
+          "Automatic retention cleanup is disabled in Settings.",
       };
     }
 
-    const auditLogs = await this.archiveOldAuditLogs();
-    const schedulerRuns = await this.cleanupOldSchedulerRuns();
+    const auditRetentionDays = options.force
+      ? setting.auditLogRetentionDays
+      : 15;
+    const schedulerRetentionDays = options.force
+      ? setting.schedulerRetentionDays
+      : 15;
+    const [auditLogs, schedulerRuns] = await Promise.all([
+      auditRetentionDays === 0
+        ? this.deleteAllAuditLogs()
+        : auditRetentionDays
+          ? this.deleteOldAuditLogs(auditRetentionDays)
+        : Promise.resolve({
+            skipped: true,
+            reason: "Audit log retention is not configured",
+          }),
+      schedulerRetentionDays === 0
+        ? this.deleteAllCompletedSchedulerRuns()
+        : schedulerRetentionDays
+          ? this.cleanupOldSchedulerRuns(schedulerRetentionDays)
+        : Promise.resolve({
+            skipped: true,
+            reason: "Scheduler retention is not configured",
+          }),
+    ]);
 
     return {
       enabled: true,
+      mode: options.force ? "MANUAL" : "AUTO_MONTH_END",
       auditLogs,
       schedulerRuns,
     };

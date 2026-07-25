@@ -13,6 +13,8 @@ const ENABLE_STARTUP_CATCH_UP =
   process.env.PAYROLL_CRON_RUN_ON_STARTUP === "true";
 const MANUAL_ADVANCE_REMINDER_CRON_EXPRESSION =
   process.env.PAYROLL_MANUAL_ADVANCE_REMINDER_CRON_EXPRESSION || "59 11 * * *";
+const PAYROLL_DUE_CRON_EXPRESSION =
+  process.env.PAYROLL_CRON_DUE_EXPRESSION || "0 15 * * *";
 
 function getDueSalaryTypes(date: Date, timezone: string) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -175,7 +177,7 @@ export const startPayrollCron = async () => {
   );
 
   cron.schedule(
-    "59 23 * * *",
+    PAYROLL_DUE_CRON_EXPRESSION,
     async () => {
       try {
         const salaryTypes = getDueSalaryTypes(new Date(), cronTimezone);
@@ -229,7 +231,7 @@ export const startPayrollCron = async () => {
   logger.info(
     {
       timezone: cronTimezone,
-      dueExpression: "59 23 * * *",
+      dueExpression: PAYROLL_DUE_CRON_EXPRESSION,
       manualAdvanceReminderExpression:
         MANUAL_ADVANCE_REMINDER_CRON_EXPRESSION,
       catchUpEnabled: ENABLE_DAILY_CATCH_UP,

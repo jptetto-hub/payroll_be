@@ -18,6 +18,15 @@ export const updateSettingsSchema = z.object({
     monthlyPayrollDay: z.number().int().min(1).max(31).nullable().optional(),
     autoPayrollEnabled: z.boolean().optional(),
     organizationTimezone: timezoneSchema.optional(),
+    dateSelectionMode: z.enum(["DEFAULT", "CUSTOM"]).optional(),
+    auditLogRetentionDays: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(90)]).nullable().optional(),
+    schedulerRetentionDays: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(90)]).nullable().optional(),
+    retentionAutoCleanupEnabled: z.boolean().optional(),
+    remoteBackupDeleteEnabled: z.boolean().optional(),
+    backupAutoEnabled: z.boolean().optional(),
+    dailyBackupRetention: z.number().int().min(1).max(365).optional(),
+    weeklyBackupRetention: z.number().int().min(1).max(104).optional(),
+    monthlyBackupRetention: z.number().int().min(1).max(60).optional(),
   }),
 });
 

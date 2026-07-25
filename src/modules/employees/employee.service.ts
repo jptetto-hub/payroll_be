@@ -7,6 +7,7 @@ import {
 } from "../../shared/utils/pagination.util";
 import { CacheService } from "../../utils/cache";
 import { env } from "../../config/env";
+import { OrganizationService } from "../organization/organization.service";
 
 const EMPLOYEE_OPTIONS_CACHE_TTL = 60 * 5;
 const EMPLOYEE_OPTIONS_CACHE_PREFIX = "employee-options:v3";
@@ -139,9 +140,12 @@ export class EmployeeService {
     const employeeCode = `EMP${String(count + 1).padStart(3, "0")}`;
 
     const hashedPassword = await bcrypt.hash(data.password, env.bcryptSaltRounds);
+    const organizationLinks =
+      await OrganizationService.resolveEmployeeLinks(data);
 
     const employee = await EmployeeRepository.create({
       ...data,
+      ...organizationLinks,
       email: data.email || null,
       employeeCode,
       password: hashedPassword,
@@ -317,8 +321,11 @@ export class EmployeeService {
       }
     }
 
+    const organizationLinks =
+      await OrganizationService.resolveEmployeeLinks(data);
     const updatedEmployee = await EmployeeRepository.update(id, {
       ...data,
+      ...organizationLinks,
       email: data.email === "" ? null : data.email,
       ...(data.joiningDate && { joiningDate: new Date(data.joiningDate) }),
     });
@@ -493,9 +500,15 @@ export class EmployeeService {
           continue;
         }
 
+        const organizationLinks =
+          await OrganizationService.resolveEmployeeLinks({
+            department: nextDepartment ?? undefined,
+            designation: nextDesignation ?? undefined,
+          });
         const updatedEmployee = await EmployeeRepository.update(employee.id, {
           ...(department && { department }),
           ...(designation && { designation }),
+          ...organizationLinks,
         });
 
         results.push({

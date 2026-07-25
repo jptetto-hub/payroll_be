@@ -115,6 +115,7 @@ export class AuthService {
         name: true,
         email: true,
         phone: true,
+        address: true,
         designation: true,
         department: true,
         joiningDate: true,
@@ -151,5 +152,45 @@ export class AuthService {
       ...employee,
       appUser,
     };
+  }
+
+  static async updateMe(
+    employeeId: string,
+    appUserId: string | undefined,
+    data: {
+      name?: string;
+      phone?: string;
+      email?: string | null;
+      address?: string | null;
+      profileImage?: string | null;
+    },
+  ) {
+    await prisma.$transaction(async (tx) => {
+      const employee = await tx.employee.update({
+        where: { id: employeeId },
+        data: {
+          ...(data.name !== undefined && { name: data.name }),
+          ...(data.phone !== undefined && { phone: data.phone }),
+          ...(data.email !== undefined && { email: data.email || null }),
+          ...(data.address !== undefined && { address: data.address || null }),
+          ...(data.profileImage !== undefined && {
+            profileImage: data.profileImage || null,
+          }),
+        },
+      });
+
+      if (appUserId) {
+        await tx.appUser.update({
+          where: { id: appUserId },
+          data: {
+            name: employee.name,
+            phone: employee.phone,
+            email: employee.email,
+          },
+        });
+      }
+    });
+
+    return this.getMe(employeeId, appUserId);
   }
 }

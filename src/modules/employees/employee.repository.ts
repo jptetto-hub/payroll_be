@@ -15,6 +15,8 @@ type CreateEmployeeInput = {
   address?: string;
   designation?: string;
   department?: string;
+  departmentId?: string | null;
+  designationId?: string | null;
   joiningDate: Date;
   salaryType: SalaryType;
   advanceDeductionMode?: AdvanceDeductionMode;
@@ -244,6 +246,8 @@ export class EmployeeRepository {
       address: true,
       designation: true,
       department: true,
+      departmentId: true,
+      designationId: true,
       joiningDate: true,
       salaryType: true,
       advanceDeductionMode: true,

@@ -13,7 +13,7 @@ router.use(authMiddleware);
 
 router.get(
   "/",
-  requireActionPermission("payslip.view"),
+  requireActionPermission("payslip.view_all"),
   PayslipController.list,
 );
 
@@ -25,13 +25,13 @@ router.get(
 
 router.get(
   "/payroll/:payrollId",
-  requireActionPermission("payslip.view"),
+  requireActionPermission("payslip.view_all"),
   PayslipController.getByPayroll,
 );
 
 router.get(
   "/employee/:employeeId",
-  requireActionPermission("payslip.view"),
+  requireActionPermission("payslip.view_all"),
   PayslipController.listByEmployee,
 );
 

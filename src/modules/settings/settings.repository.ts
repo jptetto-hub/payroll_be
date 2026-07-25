@@ -14,6 +14,15 @@ export class SettingsRepository {
         weekStartsOn: "MONDAY",
         autoPayrollEnabled: true,
         organizationTimezone: "UTC",
+        dateSelectionMode: "DEFAULT",
+        auditLogRetentionDays: 90,
+        schedulerRetentionDays: 90,
+        retentionAutoCleanupEnabled: false,
+        remoteBackupDeleteEnabled: false,
+        backupAutoEnabled: true,
+        dailyBackupRetention: 10,
+        weeklyBackupRetention: 6,
+        monthlyBackupRetention: 4,
         rolePermissions: {},
       },
     });
@@ -24,6 +33,15 @@ export class SettingsRepository {
     monthlyPayrollDay?: number | null;
     autoPayrollEnabled?: boolean;
     organizationTimezone?: string;
+    dateSelectionMode?: "DEFAULT" | "CUSTOM";
+    auditLogRetentionDays?: number | null;
+    schedulerRetentionDays?: number | null;
+    retentionAutoCleanupEnabled?: boolean;
+    remoteBackupDeleteEnabled?: boolean;
+    backupAutoEnabled?: boolean;
+    dailyBackupRetention?: number;
+    weeklyBackupRetention?: number;
+    monthlyBackupRetention?: number;
     rolePermissions?: RolePermissions;
   }) {
     return prisma.systemSetting.upsert({
@@ -35,6 +53,17 @@ export class SettingsRepository {
         monthlyPayrollDay: data.monthlyPayrollDay ?? null,
         autoPayrollEnabled: data.autoPayrollEnabled ?? true,
         organizationTimezone: data.organizationTimezone ?? "UTC",
+        dateSelectionMode: data.dateSelectionMode ?? "DEFAULT",
+        auditLogRetentionDays: data.auditLogRetentionDays ?? null,
+        schedulerRetentionDays: data.schedulerRetentionDays ?? null,
+        retentionAutoCleanupEnabled:
+          data.retentionAutoCleanupEnabled ?? false,
+        remoteBackupDeleteEnabled:
+          data.remoteBackupDeleteEnabled ?? false,
+        backupAutoEnabled: data.backupAutoEnabled ?? true,
+        dailyBackupRetention: data.dailyBackupRetention ?? 10,
+        weeklyBackupRetention: data.weeklyBackupRetention ?? 6,
+        monthlyBackupRetention: data.monthlyBackupRetention ?? 4,
         rolePermissions: data.rolePermissions ?? {},
       },
     });

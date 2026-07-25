@@ -99,6 +99,24 @@ export class SettingsController {
     }
   }
 
+  static async getDateSelectionMode(
+    _req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await SettingsService.getSystemSettingCached();
+
+      res.json({
+        success: true,
+        message: "Date selection mode fetched successfully",
+        data: { dateSelectionMode: result.dateSelectionMode ?? "DEFAULT" },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async update(req: Request, res: Response, next: NextFunction) {
     try {
       const result = await SettingsService.updateSettings(req.body);

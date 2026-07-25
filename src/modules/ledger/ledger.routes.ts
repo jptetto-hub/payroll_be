@@ -18,7 +18,7 @@ router.post(
 
 router.get(
   "/",
-  requireActionPermission("ledger.view"),
+  requireActionPermission("ledger.view_all"),
   LedgerController.list,
 );
 
@@ -26,13 +26,13 @@ router.get("/my", requireActionPermission("ledger.view"), LedgerController.my);
 
 router.get(
   "/employee/:employeeId",
-  requireActionPermission("ledger.view"),
+  requireActionPermission("ledger.view_all"),
   LedgerController.employeeLedger,
 );
 
 router.get(
   "/payroll/:payrollId",
-  requireActionPermission("ledger.view"),
+  requireActionPermission("ledger.view_all"),
   LedgerController.payrollLedger,
 );
 

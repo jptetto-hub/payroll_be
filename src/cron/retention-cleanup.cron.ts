@@ -2,10 +2,25 @@ import { logger } from "../config/logger";
 import { getConfiguredTimezone } from "../config/timezone";
 import { MaintenanceService } from "../modules/maintenance/maintenance.service";
 
-const RETENTION_CLEANUP_ENABLED =
-  process.env.RETENTION_CLEANUP_ENABLED === "true";
 const RETENTION_CLEANUP_CRON_EXPRESSION =
-  process.env.RETENTION_CLEANUP_CRON_EXPRESSION || "30 2 * * *";
+  process.env.RETENTION_CLEANUP_CRON_EXPRESSION || "30 2 28-31 * *";
+
+function isMonthEnd(date: Date, timezone: string) {
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+  const tomorrow = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(date.getTime() + 24 * 60 * 60 * 1000));
+
+  return today.slice(0, 7) !== tomorrow.slice(0, 7);
+}
 
 export const startRetentionCleanupCron = async () => {
   const { default: cron } = await import("node-cron");
@@ -15,22 +30,14 @@ export const startRetentionCleanupCron = async () => {
       process.env.APP_TIMEZONE,
   );
 
-  if (!RETENTION_CLEANUP_ENABLED) {
-    logger.info(
-      {
-        enabled: false,
-        expression: RETENTION_CLEANUP_CRON_EXPRESSION,
-        timezone,
-      },
-      "Retention cleanup cron disabled",
-    );
-    return;
-  }
-
   cron.schedule(
     RETENTION_CLEANUP_CRON_EXPRESSION,
     async () => {
       try {
+        if (!isMonthEnd(new Date(), timezone)) {
+          return;
+        }
+
         const result = await MaintenanceService.runCleanup();
 
         logger.info({ result }, "Retention cleanup completed");
@@ -45,19 +52,10 @@ export const startRetentionCleanupCron = async () => {
 
   logger.info(
     {
-      enabled: true,
+      enabled: "controlled-by-settings",
       expression: RETENTION_CLEANUP_CRON_EXPRESSION,
       timezone,
-      schedulerRunRetentionDays:
-        process.env.SCHEDULER_RUN_RETENTION_DAYS ||
-        process.env.SCHEDULER_ITEM_RETENTION_DAYS ||
-        30,
-      auditLogArchiveAfterDays:
-        process.env.AUDIT_LOG_ARCHIVE_AFTER_DAYS ||
-        process.env.AUDIT_LOG_RETENTION_DAYS ||
-        180,
-      auditLogDeleteArchivedEnabled:
-        process.env.AUDIT_LOG_DELETE_ARCHIVED_ENABLED === "true",
+      policy: "Month-end cleanup keeps the latest 15 days when enabled",
     },
     "Retention cleanup cron scheduled",
   );

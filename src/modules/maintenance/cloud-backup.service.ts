@@ -6,11 +6,13 @@ import { prisma } from "../../config/prisma";
 import { logger } from "../../config/logger";
 import { AppError } from "../../shared/utils/app-error";
 import { SystemRestartService } from "./system-restart.service";
+import { SettingsService } from "../settings/settings.service";
 
 const execFileAsync = promisify(execFile);
 const BACKEND_DIR = path.resolve(__dirname, "../../..");
 const SCRIPTS_DIR = path.join(BACKEND_DIR, "scripts");
-const VALID_BACKUP_TYPES = ["daily", "weekly", "monthly"] as const;
+const VALID_BACKUP_TYPES = ["daily", "weekly", "monthly", "full"] as const;
+const RETENTION_BACKUP_TYPES = ["daily", "weekly", "monthly"] as const;
 const BUSINESS_TABLES = [
   "Payslip",
   "PayrollCarryForward",
@@ -112,7 +114,7 @@ const parseBackupType = (value: unknown): BackupType => {
 const validateObjectKey = (value: unknown) => {
   if (
     typeof value !== "string" ||
-    !/^(daily|weekly|monthly)\/payroll_[A-Za-z0-9_-]+\.sql\.gz$/.test(value)
+    !/^(daily|weekly|monthly|full)\/payroll_[A-Za-z0-9_-]+\.sql\.gz$/.test(value)
   ) {
     throw new AppError("Invalid backup object key", 400);
   }
@@ -204,17 +206,15 @@ const getBackupDate = (key: string) => {
 };
 
 
-const getRetentionLimit = (type: BackupType) =>
-  type === "daily"
-    ? Number(process.env.R2_DAILY_RETENTION_DAYS || 6)
-    : type === "weekly"
-      ? Number(process.env.R2_WEEKLY_RETENTION_WEEKS || 4)
-      : Number(process.env.R2_MONTHLY_RETENTION_MONTHS || 2);
-
-const getExpiredByCount = <T extends { type: BackupType; key: string; lastModified: string }>(objects: T[]) => {
+const getExpiredByCount = <
+  T extends { type: BackupType; key: string; lastModified: string },
+>(
+  objects: T[],
+  limits: Record<(typeof RETENTION_BACKUP_TYPES)[number], number>,
+) => {
   const expired: T[] = [];
 
-  for (const type of VALID_BACKUP_TYPES) {
+  for (const type of RETENTION_BACKUP_TYPES) {
     const typedObjects = objects
       .filter((item) => item.type === type)
       .sort((a, b) => {
@@ -223,7 +223,7 @@ const getExpiredByCount = <T extends { type: BackupType; key: string; lastModifi
         return right - left;
       });
 
-    expired.push(...typedObjects.slice(getRetentionLimit(type)));
+    expired.push(...typedObjects.slice(limits[type]));
   }
 
   return expired;
@@ -232,9 +232,10 @@ const getExpiredByCount = <T extends { type: BackupType; key: string; lastModifi
 export class CloudBackupService {
   static async listBackups() {
     const config = getR2Config();
+    const setting = await SettingsService.getSystemSettingCached();
     const raw = await runAws(["s3api", "list-objects-v2", "--bucket", config.bucket, "--output", "json"]);
     const objects = ((JSON.parse(raw || "{}").Contents ?? []) as R2Object[])
-      .filter((item) => /^(daily|weekly|monthly)\//.test(item.Key))
+      .filter((item) => /^(daily|weekly|monthly|full)\//.test(item.Key))
       .map((item) => ({
         key: item.Key,
         type: item.Key.split("/")[0] as BackupType,
@@ -243,22 +244,76 @@ export class CloudBackupService {
         etag: item.ETag?.replaceAll('"', ""),
       }))
       .sort((a, b) => b.lastModified.localeCompare(a.lastModified));
+    const now = new Date();
+    const yesterday = new Date(now);
+    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+    const yesterdayKey = yesterday.toISOString().slice(0, 10);
+    const previousWeek = new Date(now);
+    previousWeek.setUTCDate(previousWeek.getUTCDate() - 7);
+    const weekStart = new Date(
+      Date.UTC(
+        previousWeek.getUTCFullYear(),
+        previousWeek.getUTCMonth(),
+        previousWeek.getUTCDate(),
+      ),
+    );
+    const weekDay = weekStart.getUTCDay() || 7;
+    weekStart.setUTCDate(weekStart.getUTCDate() + 4 - weekDay);
+    const yearStart = new Date(Date.UTC(weekStart.getUTCFullYear(), 0, 1));
+    const previousIsoWeek = `${weekStart.getUTCFullYear()}-${String(
+      Math.ceil(
+        ((weekStart.getTime() - yearStart.getTime()) / 86400000 + 1) / 7,
+      ),
+    ).padStart(2, "0")}`;
+    const previousMonthDate = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1),
+    );
+    const previousMonth = `${previousMonthDate.getUTCFullYear()}-${String(
+      previousMonthDate.getUTCMonth() + 1,
+    ).padStart(2, "0")}`;
+    const manualAllowed = {
+      daily: !objects.some((item) =>
+        item.key.startsWith(`daily/payroll_${yesterdayKey}_`),
+      ),
+      weekly: !objects.some(
+        (item) => item.key === `weekly/payroll_week_${previousIsoWeek}.sql.gz`,
+      ),
+      monthly: !objects.some(
+        (item) => item.key === `monthly/payroll_${previousMonth}.sql.gz`,
+      ),
+      full: !objects.some((item) =>
+        item.key.startsWith(`full/payroll_${yesterdayKey}_`),
+      ),
+    };
 
     return {
       bucket: config.bucket,
       objects,
+      manualAllowed,
       retention: {
-        dailyDays: Number(process.env.R2_DAILY_RETENTION_DAYS || 6),
-        weeklyWeeks: Number(process.env.R2_WEEKLY_RETENTION_WEEKS || 4),
-        monthlyMonths: Number(process.env.R2_MONTHLY_RETENTION_MONTHS || 2),
-        remoteDeleteEnabled: process.env.R2_REMOTE_DELETE_ENABLED === "true",
+        dailyDays: setting.dailyBackupRetention ?? 10,
+        weeklyWeeks: setting.weeklyBackupRetention ?? 6,
+        monthlyMonths: setting.monthlyBackupRetention ?? 4,
+        remoteDeleteEnabled:
+          setting.remoteBackupDeleteEnabled ??
+          (process.env.R2_REMOTE_DELETE_ENABLED === "true"),
+        autoEnabled: setting.backupAutoEnabled ?? true,
       },
       activeOperation: activeOperationId ? operations.get(activeOperationId) : null,
     };
   }
 
-  static startBackup(value: unknown) {
+  static async startBackup(value: unknown) {
     const backupType = parseBackupType(value);
+    const overview = await this.listBackups();
+
+    if (!overview.manualAllowed[backupType]) {
+      throw new AppError(
+        `The expected ${backupType} backup already exists. Manual backup is enabled only when the latest scheduled backup is missing.`,
+        409,
+      );
+    }
+
     return runScriptOperation({
       type: "BACKUP",
       scriptName: "backup-db-r2.sh",
@@ -305,7 +360,11 @@ export class CloudBackupService {
 
   static async cleanupExpired(params: { confirmation?: unknown; dryRun?: boolean }) {
     const { objects, retention } = await this.listBackups();
-    const expired = getExpiredByCount(objects);
+    const expired = getExpiredByCount(objects, {
+      daily: retention.dailyDays,
+      weekly: retention.weeklyWeeks,
+      monthly: retention.monthlyMonths,
+    });
     const dryRun = params.dryRun !== false;
 
     if (dryRun) {
@@ -313,7 +372,7 @@ export class CloudBackupService {
     }
 
     if (!retention.remoteDeleteEnabled) {
-      throw new AppError("Remote deletion is disabled. Set R2_REMOTE_DELETE_ENABLED=true to enable it.", 409);
+      throw new AppError("Remote deletion is disabled in Settings.", 409);
     }
 
     if (params.confirmation !== "DELETE_EXPIRED_BACKUPS") {
@@ -326,6 +385,36 @@ export class CloudBackupService {
     }
 
     return { dryRun: false, deleted: expired, expired, retention };
+  }
+
+  static async deleteBackup(objectKey: unknown, confirmation: unknown) {
+    const validKey = validateObjectKey(objectKey);
+
+    if (validKey.startsWith("full/")) {
+      throw new AppError("Full backups are restore-only and cannot be deleted", 409);
+    }
+
+    const setting = await SettingsService.getSystemSettingCached();
+
+    if (!setting.remoteBackupDeleteEnabled) {
+      throw new AppError("Remote backup deletion is disabled in Settings", 409);
+    }
+
+    if (confirmation !== "DELETE_BACKUP") {
+      throw new AppError("Type DELETE_BACKUP to confirm remote deletion", 400);
+    }
+
+    const config = getR2Config();
+    await runAws([
+      "s3api",
+      "delete-object",
+      "--bucket",
+      config.bucket,
+      "--key",
+      validKey,
+    ]);
+
+    return { deleted: true, objectKey: validKey };
   }
 
   static async clearDatabase(confirmation: unknown) {

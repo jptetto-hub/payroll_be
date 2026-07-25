@@ -87,6 +87,15 @@ export class SettingsService {
     monthlyPayrollDay?: number | null;
     autoPayrollEnabled?: boolean;
     organizationTimezone?: string;
+    dateSelectionMode?: "DEFAULT" | "CUSTOM";
+    auditLogRetentionDays?: number | null;
+    schedulerRetentionDays?: number | null;
+    retentionAutoCleanupEnabled?: boolean;
+    remoteBackupDeleteEnabled?: boolean;
+    backupAutoEnabled?: boolean;
+    dailyBackupRetention?: number;
+    weeklyBackupRetention?: number;
+    monthlyBackupRetention?: number;
     rolePermissions?: RolePermissions;
   }) {
     if (Object.keys(data).length === 0) {

@@ -26,6 +26,8 @@ export const createEmployeeSchema = z.object({
     address: z.string().max(250).optional(),
     designation: z.string().min(2).max(80),
     department: z.string().min(2).max(80),
+    departmentId: z.string().uuid().optional().nullable(),
+    designationId: z.string().uuid().optional().nullable(),
     joiningDate: z.string().datetime(),
 
     salaryType: z.nativeEnum(SalaryType),
@@ -47,6 +49,8 @@ export const updateEmployeeSchema = z.object({
     address: z.string().max(250).optional(),
     designation: z.string().min(2).max(80).optional(),
     department: z.string().min(2).max(80).optional(),
+    departmentId: z.string().uuid().optional().nullable(),
+    designationId: z.string().uuid().optional().nullable(),
     joiningDate: z.string().datetime().optional(),
 
     salaryType: z.nativeEnum(SalaryType).optional(),

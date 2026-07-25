@@ -55,6 +55,38 @@ export class AuthController {
     }
   }
 
+  static async updateMe(req: Request, res: Response, next: NextFunction) {
+    try {
+      const employeeId = req.user.employeeId ?? req.user.id;
+      const result = await AuthService.updateMe(
+        employeeId,
+        req.user.appUserId ?? undefined,
+        req.body,
+      );
+
+      await AuditLogService.log({
+        userId: employeeId,
+        appUserId: req.user.appUserId ?? undefined,
+        employeeId,
+        action: "UPDATE",
+        module: "PROFILE",
+        entityId: employeeId,
+        description: "User updated their own profile",
+        newData: req.body,
+        ipAddress: req.ip,
+        skipRelationValidation: true,
+      });
+
+      res.json({
+        success: true,
+        message: "Profile updated successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async logout(req: Request, res: Response, next: NextFunction) {
     try {
       await AuthSessionService.revoke(req.authSession?.id);

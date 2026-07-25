@@ -44,6 +44,12 @@ router.post(
   MaintenanceController.cleanupBackups,
 );
 
+router.delete(
+  "/backups/object",
+  sensitiveActionRateLimiter,
+  MaintenanceController.deleteBackup,
+);
+
 router.post(
   "/database/clear",
   sensitiveActionRateLimiter,

@@ -23,6 +23,8 @@ router.get(
   SettingsController.getMyActionPermissions,
 );
 
+router.get("/date-selection-mode", SettingsController.getDateSelectionMode);
+
 router.get(
   "/permissions",
   requireActionPermission("permission.manage"),

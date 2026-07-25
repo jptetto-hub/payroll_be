@@ -49,7 +49,7 @@ export class MaintenanceController {
   static async createBackup(req: Request, res: Response, next: NextFunction) {
     try {
       MaintenanceService.assertAuthorized(req.user);
-      const data = CloudBackupService.startBackup(req.body.backupType);
+      const data = await CloudBackupService.startBackup(req.body.backupType);
       return res.status(202).json({ success: true, message: "R2 backup started", data });
     } catch (error) {
       return next(error);
@@ -89,6 +89,23 @@ export class MaintenanceController {
     }
   }
 
+  static async deleteBackup(req: Request, res: Response, next: NextFunction) {
+    try {
+      MaintenanceService.assertAuthorized(req.user);
+      const data = await CloudBackupService.deleteBackup(
+        req.body.objectKey,
+        req.body.confirmation,
+      );
+      return res.json({
+        success: true,
+        message: "Remote backup deleted",
+        data,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
   static async clearDatabase(req: Request, res: Response, next: NextFunction) {
     try {
       MaintenanceService.assertAuthorized(req.user);
@@ -102,7 +119,7 @@ export class MaintenanceController {
   static async cleanup(_req: Request, res: Response, next: NextFunction) {
     try {
       MaintenanceService.assertAuthorized(_req.user);
-      const data = await MaintenanceService.runCleanup();
+      const data = await MaintenanceService.runCleanup({ force: true });
 
       return res.json({
         success: true,

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { AuthController } from "./auth.controller";
 import { validate } from "../../middlewares/validate.middleware";
-import { loginSchema } from "./auth.validator";
+import { loginSchema, updateMyProfileSchema } from "./auth.validator";
 import { authMiddleware } from "../../middlewares/auth.middleware";
 import { authRateLimiter } from "../../middlewares/rateLimit.middleware";
 
@@ -12,6 +12,13 @@ router.post("/login", authRateLimiter, validate(loginSchema), AuthController.log
 router.post("/logout", authMiddleware, AuthController.logout);
 
 router.get("/me", authMiddleware, AuthController.me);
+
+router.patch(
+  "/me",
+  authMiddleware,
+  validate(updateMyProfileSchema),
+  AuthController.updateMe,
+);
 
 router.post("/session/activity", authMiddleware, AuthController.activity);
 

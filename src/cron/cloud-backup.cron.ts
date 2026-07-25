@@ -31,7 +31,9 @@ const waitForBackup = async (operationId: string) => {
 };
 
 const cleanupExpiredBackups = async () => {
-  if (process.env.R2_REMOTE_DELETE_ENABLED !== "true") {
+  const setting = await SettingsService.getSystemSettingCached();
+
+  if (!setting.remoteBackupDeleteEnabled) {
     return;
   }
 
@@ -90,12 +92,16 @@ const runStartupCatchUpBackup = async (timezone: string) => {
 export const startCloudBackupCron = async () => {
   const { default: cron } = await import("node-cron");
 
-  if (process.env.R2_AUTO_BACKUP_ENABLED !== "true") {
+  const setting = await SettingsService.getSystemSettingCached();
+
+  if (
+    process.env.R2_AUTO_BACKUP_ENABLED === "false" ||
+    !setting.backupAutoEnabled
+  ) {
     logger.info("Cloudflare R2 automatic backup cron is disabled");
     return;
   }
 
-  const setting = await SettingsService.getSystemSettingCached();
   const cronTimezone = getConfiguredTimezone(
     process.env.R2_BACKUP_CRON_TIMEZONE || setting.organizationTimezone,
   );

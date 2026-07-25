@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { SchedulerRunStatus } from "@prisma/client";
+import { SalaryType, SchedulerRunStatus } from "@prisma/client";
 import { SchedulerService } from "./scheduler.service";
 import { AuditLogService } from "../audit-logs/audit-log.service";
 import { SchedulerRepository } from "./scheduler.repository";
@@ -27,6 +27,11 @@ export class SchedulerController {
 
   static async runPayroll(req: Request, res: Response, next: NextFunction) {
     try {
+      const salaryTypes =
+        req.body.payrollType === "BOTH"
+          ? [SalaryType.WEEKLY, SalaryType.MONTHLY]
+          : [req.body.payrollType as SalaryType];
+
       await SchedulerService.recoverStaleRuns();
 
       const existingManualRun = await SchedulerRepository.findActiveRunByName(
@@ -45,7 +50,7 @@ export class SchedulerController {
       }
 
       const pendingPayrollCount =
-        await SchedulerService.countPendingCurrentCyclePayrolls();
+        await SchedulerService.countPendingCurrentCyclePayrolls(salaryTypes);
 
       if (pendingPayrollCount === 0) {
         return res.status(409).json({
@@ -62,6 +67,8 @@ export class SchedulerController {
           triggeredBy: req.user.id,
           triggeredAt: new Date().toISOString(),
           mode: "BACKGROUND",
+          payrollType: req.body.payrollType,
+          salaryTypes,
         },
       });
 
@@ -72,6 +79,7 @@ export class SchedulerController {
             runId: run.id,
             triggeredBy: req.user.id,
             triggeredByType: "MANUAL",
+            salaryTypes,
           },
           {
             attempts: 1,
@@ -93,6 +101,12 @@ export class SchedulerController {
       res.status(202).json({
         success: true,
         message: "Payroll scheduler started",
+        data: {
+          runId: run.id,
+          status: run.status,
+          payrollType: req.body.payrollType,
+          salaryTypes,
+        },
         jobId: run.id,
         status: run.status,
       });

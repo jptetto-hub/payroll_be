@@ -139,20 +139,29 @@ gzip -t "$BACKUP_FILE"
 
 for table_name in \
   AdvancePayment \
+  AdvanceManualDeduction \
+  AppUser \
   Attendance \
   AttendanceRequest \
   AuditLog \
   AuditLogArchive \
   DashboardSummary \
+  Department \
+  Designation \
   Employee \
   LedgerEntry \
   Payroll \
   PayrollCarryForward \
+  Permission \
   Payslip \
+  RoleDefinition \
+  RolePermission \
   SalaryHistory \
   SchedulerRun \
   SchedulerRunItem \
   SystemSetting \
+  UserPermissionAssignment \
+  UserRoleAssignment \
   WorkHourSetting \
   WorkerHeartbeat \
   _prisma_migrations
@@ -166,6 +175,10 @@ done
 
 if [ "$R2_BACKUP_MODE" = "daily" ] || [ "$R2_BACKUP_MODE" = "scheduled" ]; then
   upload_backup "daily/payroll_${DAILY_BACKUP_DATE}_${DAILY_BACKUP_TIME}.sql.gz"
+fi
+
+if [ "$R2_BACKUP_MODE" = "full" ] || [ "$R2_BACKUP_MODE" = "scheduled" ]; then
+  upload_backup "full/payroll_${DAILY_BACKUP_DATE}_${DAILY_BACKUP_TIME}.sql.gz"
 fi
 
 if [ "$R2_BACKUP_MODE" = "weekly" ] ||

@@ -64,7 +64,7 @@ router.delete(
 
 router.get(
   "/",
-  requireActionPermission("advance.view"),
+  requireActionPermission("advance.view_all"),
   AdvanceController.list,
 );
 
@@ -76,21 +76,21 @@ router.get(
 
 router.get(
   "/employee/:employeeId/cycle",
-  requireActionPermission("advance.view"),
+  requireActionPermission("advance.view_all"),
   validate(cycleQuerySchema),
   AdvanceController.listByCycle,
 );
 
 router.get(
   "/employee/:employeeId/manual-deduction",
-  requireActionPermission("advance.view"),
+  requireActionPermission("advance.view_all"),
   validate(manualDeductionCycleQuerySchema),
   AdvanceController.getManualDeduction,
 );
 
 router.get(
   "/employee/:employeeId",
-  requireActionPermission("advance.view"),
+  requireActionPermission("advance.view_all"),
   AdvanceController.listByEmployee,
 );
 
