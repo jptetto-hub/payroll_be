@@ -16,6 +16,7 @@ export const errorHandler = async (
     error instanceof Prisma.PrismaClientKnownRequestError &&
     (error.code === "P2028" ||
       error.message?.includes("Unable to start a transaction"));
+  const isPlainApplicationError = error?.constructor === Error;
 
   const statusCode =
     isPrismaTransactionTimeout
@@ -32,6 +33,8 @@ export const errorHandler = async (
               ? 404
               : error instanceof ZodError
                 ? 400
+                : isPlainApplicationError
+                  ? 400
                 : 500;
 
   AuditLogService.log({

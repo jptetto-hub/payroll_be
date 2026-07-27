@@ -681,17 +681,17 @@ export class AdvanceService {
         action: "Advance deduction cycle start",
       });
 
-      await assertAdvanceCycleNotLocked({
-        employeeId: employee.id,
-        cycleStartDate: cycle.cycleStartDate,
-        cycleEndDate: cycle.cycleEndDate,
-      });
-
       await ensureSalaryAvailableForAdvanceCycle({
         employeeId: employee.id,
         cycleStartDate: cycle.cycleStartDate,
       });
     }
+
+    await assertAdvanceCycleNotLocked({
+      employeeId: employee.id,
+      cycleStartDate: cycle.cycleStartDate,
+      cycleEndDate: cycle.cycleEndDate,
+    });
     const advance = await AdvanceRepository.create({
       employeeId: employee.id,
       amount: data.amount,
@@ -725,6 +725,7 @@ export class AdvanceService {
 
   static async bulkCreateAdvances(
     records: {
+      advanceId?: string;
       employeeId: string;
       amount: number;
       date: string;
@@ -760,19 +761,44 @@ export class AdvanceService {
       seenKeys.add(batchKey);
 
       try {
-        const result = await this.createAdvance(
-          record,
-          authUser,
-          actingUserId,
-        );
+        const advanceDate = parseDateOnly(record.date);
+        const existing = record.advanceId
+          ? await AdvanceRepository.findById(record.advanceId)
+          : await AdvanceRepository.findByEmployeeAndDate(
+              record.employeeId,
+              advanceDate,
+            );
+
+        if (existing && existing.employeeId !== record.employeeId) {
+          throw new Error("Existing advance does not belong to selected employee");
+        }
+
+        const advance = existing
+          ? await this.updateAdvance(
+              existing.id,
+              {
+                amount: record.amount,
+                date: record.date,
+                deductionCycleStartDate: record.deductionCycleStartDate,
+                note: record.note,
+                reason: "Updated from multi-employee advance entry",
+              },
+              authUser,
+              actingUserId,
+            )
+          : (
+              await this.createAdvance(record, authUser, actingUserId)
+            ).advance;
 
         results.push({
-          advanceId: result.advance.id,
-          employeeId: result.advance.employeeId,
-          employeeCode: result.advance.employee?.employeeCode ?? null,
-          employeeName: result.advance.employee?.name ?? null,
+          advanceId: advance.id,
+          employeeId: advance.employeeId,
+          employeeCode: advance.employee?.employeeCode ?? null,
+          employeeName: advance.employee?.name ?? null,
           status: "SUCCESS",
-          message: "Advance created successfully",
+          message: existing
+            ? "Existing same-date advance updated successfully"
+            : "Advance created successfully",
         });
       } catch (error) {
         const employee = await AdvanceRepository.findEmployee(
@@ -885,6 +911,74 @@ export class AdvanceService {
 
     void CacheService.set(cacheKey, result, ADVANCE_READ_CACHE_TTL);
 
+    return result;
+  }
+
+  static async listManualDeductions(
+    query: any,
+    authUser: { id: string; role: Role },
+  ) {
+    const { page, limit, skip, take } = getPagination(query);
+    const dateRange = parseDateRange(query);
+    const requestedEmployeeIds = unique([
+      ...parseEmployeeIdsQuery(query.employeeIds),
+      ...(query.employeeId && query.employeeId !== "all"
+        ? [String(query.employeeId)]
+        : []),
+    ]);
+
+    let directEmployeeId: string | undefined;
+    let employeeWhere: Prisma.EmployeeWhereInput | undefined;
+
+    if (requestedEmployeeIds.length > 0) {
+      if (authUser.role === Role.USER) {
+        if (requestedEmployeeIds.some((employeeId) => employeeId !== authUser.id)) {
+          throw new AppError("You can access only your own deductions", 403);
+        }
+        directEmployeeId = authUser.id;
+        employeeWhere = { id: authUser.id };
+      } else if (authUser.role === Role.ADMIN) {
+        employeeWhere = { id: { in: requestedEmployeeIds }, role: Role.USER };
+      } else {
+        employeeWhere = { id: { in: requestedEmployeeIds } };
+      }
+    } else {
+      const scoped = resolveEmployeeScope({
+        authUser,
+        employeeId: query.employeeId,
+      });
+      directEmployeeId = scoped.directEmployeeId;
+      employeeWhere = scoped.employeeWhere;
+    }
+
+    const cacheKey = CacheService.buildKey(
+      ADVANCE_READ_CACHE_PREFIX,
+      "manual-deductions",
+      authUser.role,
+      authUser.id,
+      requestedEmployeeIds.length
+        ? requestedEmployeeIds.sort().join(",")
+        : query.employeeId ?? "all",
+      dateRange.from ? formatDate(dateRange.from) : "any-from",
+      dateRange.to ? formatDate(dateRange.to) : "any-to",
+      page,
+      limit,
+    );
+    const cached = await CacheService.get<any>(cacheKey);
+    if (cached) return cached;
+
+    const [deductions, total] = await AdvanceRepository.listManualDeductions({
+      skip,
+      take,
+      ...(directEmployeeId && { employeeId: directEmployeeId }),
+      employeeWhere,
+      ...dateRange,
+    });
+    const result = {
+      data: deductions,
+      pagination: buildPaginationMeta(total, page, limit),
+    };
+    void CacheService.set(cacheKey, result, ADVANCE_READ_CACHE_TTL);
     return result;
   }
 
@@ -1530,12 +1624,13 @@ export class AdvanceService {
         action: "Advance deduction cycle start",
       });
 
-      await assertAdvanceCycleNotLocked({
-        employeeId: advance.employeeId,
-        cycleStartDate: cycle.cycleStartDate,
-        cycleEndDate: cycle.cycleEndDate,
-      });
     }
+
+    await assertAdvanceCycleNotLocked({
+      employeeId: advance.employeeId,
+      cycleStartDate: cycle.cycleStartDate,
+      cycleEndDate: cycle.cycleEndDate,
+    });
 
     const updateData: {
       amount?: number;
@@ -1577,6 +1672,15 @@ export class AdvanceService {
     }
     const updatedAdvance = await AdvanceRepository.update(id, updateData);
 
+    if (data.amount !== undefined || data.date !== undefined) {
+      await LedgerService.syncAdvanceLedger({
+        employeeId: advance.employeeId,
+        advanceId: advance.id,
+        amount: data.amount ?? Number(advance.amount),
+        date: nextAdvanceDate,
+      });
+    }
+
     invalidateAdvanceReadCaches();
 
     return updatedAdvance;
@@ -1612,6 +1716,11 @@ export class AdvanceService {
     });
 
     const deletedAdvance = await AdvanceRepository.delete(id);
+    await LedgerService.syncAdvanceLedger({
+      employeeId: advance.employeeId,
+      advanceId: advance.id,
+      remove: true,
+    });
 
     invalidateAdvanceReadCaches();
 

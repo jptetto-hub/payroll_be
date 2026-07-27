@@ -31,6 +31,7 @@ export const bulkCreateAdvanceSchema = z.object({
     records: z
       .array(
         z.object({
+          advanceId: z.string().uuid().optional(),
           employeeId: z.string().uuid("Valid employeeId is required"),
           amount: amountSchema,
           date: dateSchema,

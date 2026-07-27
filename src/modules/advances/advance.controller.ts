@@ -122,6 +122,28 @@ export class AdvanceController {
     }
   }
 
+  static async listManualDeductions(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await AdvanceService.listManualDeductions(
+        req.query,
+        req.user,
+      );
+
+      res.json({
+        success: true,
+        message: "Manual advance deductions fetched successfully",
+        data: result.data,
+        pagination: result.pagination,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async my(req: Request, res: Response, next: NextFunction) {
     try {
       const result = await AdvanceService.myAdvances(

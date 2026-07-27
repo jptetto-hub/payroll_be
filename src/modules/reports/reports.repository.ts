@@ -1,4 +1,4 @@
-import { Prisma, Role } from "@prisma/client";
+import { PayrollStatus, Prisma, Role } from "@prisma/client";
 import { readPrisma } from "../../config/prisma";
 import { buildPaginationMeta } from "../../shared/utils/pagination.util";
 
@@ -12,6 +12,9 @@ type ReportParams = {
   skip: number;
   take: number;
   paginate?: boolean;
+  payrollStatus?: PayrollStatus;
+  sortBy?: "employeeName" | "employeeCode" | "periodStart";
+  sortOrder?: "asc" | "desc";
 };
 
 function paginationArgs(params: ReportParams) {
@@ -224,10 +227,38 @@ function getOpeningAdvanceBalanceFromPayrollSnapshot(payroll: {
       toNumber(carryForward.remainingAmount ?? carryForward.amount),
   );
   const snapshotOpening = advanceOutstanding + carryForwardOutstanding;
-  const deductedThisPayroll =
-    toNumber(payroll.advanceDeduction) + toNumber(payroll.carryForwardApplied);
+  return Math.max(snapshotOpening, 0);
+}
 
-  return Math.max(snapshotOpening - deductedThisPayroll, 0);
+async function getCurrentAdvanceBalanceMap(employeeIds: string[]) {
+  const uniqueEmployeeIds = [...new Set(employeeIds)].filter(Boolean);
+
+  if (uniqueEmployeeIds.length === 0) {
+    return new Map<string, number>();
+  }
+
+  const rows = await readPrisma.advancePayment.groupBy({
+    by: ["employeeId"],
+    where: {
+      employeeId: {
+        in: uniqueEmployeeIds,
+      },
+      isSettled: false,
+      remainingAmount: {
+        gt: 0,
+      },
+    },
+    _sum: {
+      remainingAmount: true,
+    },
+  });
+
+  return new Map(
+    rows.map((row) => [
+      row.employeeId,
+      toNumber(row._sum.remainingAmount),
+    ]),
+  );
 }
 
 async function attachAdvanceCycleOpeningBalance<
@@ -309,6 +340,7 @@ function attachPayrollOpeningAdvanceBalance<T extends {
 }>(
   rows: T[],
   fallbackOpeningBalanceMap: Map<string, number>,
+  currentAdvanceBalanceMap: Map<string, number>,
 ) {
   return rows.map((row) => {
     const breakdown = (row.advanceBreakdown as any) ?? {};
@@ -326,6 +358,8 @@ function attachPayrollOpeningAdvanceBalance<T extends {
     return {
       ...row,
       advanceReceived: received,
+      currentAdvanceBalance:
+        currentAdvanceBalanceMap.get(row.employeeId) ?? 0,
       openingAdvanceBalance:
         hasPayrollAdvanceSnapshot
           ? snapshotOpeningBalance
@@ -766,6 +800,7 @@ export class ReportsRepository {
     const where = {
       employee: params.employeeWhere,
       ...payrollDateWhere(params),
+      ...(params.payrollStatus && { status: params.payrollStatus }),
       ...definedActorWhere(params, [
         "generatedByUserId",
         "approvedByUserId",
@@ -776,6 +811,24 @@ export class ReportsRepository {
       ]),
     };
 
+    const sortOrder = params.sortOrder ?? "desc";
+    const orderBy =
+      params.sortBy === "employeeName"
+        ? [
+            { employee: { name: sortOrder } },
+            { employee: { employeeCode: sortOrder } },
+            { periodStart: "desc" as const },
+          ]
+        : params.sortBy === "employeeCode"
+          ? [
+              { employee: { employeeCode: sortOrder } },
+              { periodStart: "desc" as const },
+            ]
+          : [
+              { periodStart: sortOrder },
+              { employee: { name: "asc" as const } },
+              { employee: { employeeCode: "asc" as const } },
+            ];
     const [total, employees, aggregate, data] = await Promise.all([
       readPrisma.payroll.count({ where }),
       readPrisma.payroll.findMany({
@@ -801,20 +854,23 @@ export class ReportsRepository {
       readPrisma.payroll.findMany({
         where,
         select: payrollSelect,
-        orderBy: { periodStart: "desc" },
+        orderBy,
         ...paginationArgs(params),
       } as any),
     ]);
     const dataWithPeriodAdvances = await attachPayrollPeriodAdvances(data);
-    const fallbackOpeningBalanceMap = await getOpeningAdvanceBalanceMap(
-      dataWithPeriodAdvances.map((item) => item.employeeId),
-      params.fromDate,
-    );
+    const employeeIds = dataWithPeriodAdvances.map((item) => item.employeeId);
+    const [fallbackOpeningBalanceMap, currentAdvanceBalanceMap] =
+      await Promise.all([
+        getOpeningAdvanceBalanceMap(employeeIds, params.fromDate),
+        getCurrentAdvanceBalanceMap(employeeIds),
+      ]);
 
     return {
       data: attachPayrollOpeningAdvanceBalance(
         dataWithPeriodAdvances,
         fallbackOpeningBalanceMap,
+        currentAdvanceBalanceMap,
       ),
       summary: {
         totalEmployees: employees.length,

@@ -141,6 +141,7 @@ export class EmployeeRepository {
     limit: number;
     department?: string;
     designation?: string;
+    salaryType?: SalaryType;
     status?: EmployeeStatus | null;
     employeeIds?: string[];
     visibleRoles?: Role[];
@@ -170,6 +171,7 @@ export class EmployeeRepository {
             mode: "insensitive" as const,
           },
         }),
+        ...(params.salaryType && { salaryType: params.salaryType }),
         ...(search && {
           OR: [
             { name: { contains: search, mode: "insensitive" as const } },
@@ -195,7 +197,7 @@ export class EmployeeRepository {
           ],
         }),
       },
-      take: Math.min(Math.max(params.limit, 1), 50),
+      take: Math.min(Math.max(params.limit, 1), 200),
       orderBy: [{ employeeCode: "asc" }, { name: "asc" }],
       select: {
         id: true,

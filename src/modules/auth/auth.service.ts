@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "../../config/prisma";
 import { AuthSessionService } from "./auth-session.service";
 import { Employee as EmployeeModel } from "@prisma/client";
+import { AppError } from "../../shared/utils/app-error";
 
 type LoginEmployee = EmployeeModel;
 
@@ -58,17 +59,17 @@ export class AuthService {
     });
 
     if (!employee) {
-      throw new Error("Invalid phone number or password");
+      throw new AppError("Invalid phone number or password", 401);
     }
 
     if (employee.status !== "ACTIVE") {
-      throw new Error("Employee account is inactive");
+      throw new AppError("Employee account is inactive", 403);
     }
 
     const isPasswordValid = await bcrypt.compare(password, employee.password);
 
     if (!isPasswordValid) {
-      throw new Error("Invalid phone number or password");
+      throw new AppError("Invalid phone number or password", 401);
     }
 
     const appUser = await this.ensureAppUserForEmployee(employee);

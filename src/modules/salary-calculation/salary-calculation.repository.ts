@@ -143,6 +143,7 @@ export class SalaryCalculationRepository {
         cycleStartDate: true,
         cycleEndDate: true,
         date: true,
+        lockedByPayrollId: true,
       },
       orderBy: {
         date: "asc",
@@ -175,6 +176,7 @@ export class SalaryCalculationRepository {
         cycleStartDate: true,
         cycleEndDate: true,
         date: true,
+        lockedByPayrollId: true,
       },
       orderBy: [{ date: "asc" }, { createdAt: "asc" }],
     });

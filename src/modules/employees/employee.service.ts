@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import { EmployeeRepository } from "./employee.repository";
-import { EmployeeStatus, Role } from "@prisma/client";
+import { EmployeeStatus, Role, SalaryType } from "@prisma/client";
 import {
   buildPaginationMeta,
   getPagination,
@@ -10,7 +10,7 @@ import { env } from "../../config/env";
 import { OrganizationService } from "../organization/organization.service";
 
 const EMPLOYEE_OPTIONS_CACHE_TTL = 60 * 5;
-const EMPLOYEE_OPTIONS_CACHE_PREFIX = "employee-options:v3";
+const EMPLOYEE_OPTIONS_CACHE_PREFIX = "employee-options:v4";
 const EMPLOYEE_LIST_CACHE_TTL = 30;
 const EMPLOYEE_LIST_CACHE_PREFIX = "employee-list";
 const EMPLOYEE_DETAIL_CACHE_TTL = 60;
@@ -205,7 +205,7 @@ export class EmployeeService {
     const search = String(query.search ?? query.q ?? "")
       .trim()
       .replace(/\s+/g, " ");
-    const limit = Math.min(Math.max(Number(query.limit || 20), 1), 50);
+    const limit = Math.min(Math.max(Number(query.limit || 20), 1), 200);
     const status =
       query.status === "ALL" || query.status === ""
         ? null
@@ -215,6 +215,11 @@ export class EmployeeService {
           : undefined;
     const department = String(query.department ?? "").trim();
     const designation = String(query.designation ?? "").trim();
+    const salaryType =
+      query.salaryType === SalaryType.WEEKLY ||
+      query.salaryType === SalaryType.MONTHLY
+        ? query.salaryType
+        : undefined;
     const employeeIds = normalizeEmployeeIdsQuery(query.employeeIds);
     const scope = this.getReadableEmployeeScope(authUser);
     const key = CacheService.buildKey(
@@ -224,6 +229,7 @@ export class EmployeeService {
       search.toLowerCase() || "all",
       department.toLowerCase() || "all",
       designation.toLowerCase() || "all",
+      salaryType || "all-salary-types",
       employeeIds?.join(",") || "all-employees",
       status === null ? "ALL" : status || "ACTIVE",
       limit,
@@ -239,6 +245,7 @@ export class EmployeeService {
       limit,
       department: department || undefined,
       designation: designation || undefined,
+      salaryType,
       employeeIds,
       status,
       ...scope,

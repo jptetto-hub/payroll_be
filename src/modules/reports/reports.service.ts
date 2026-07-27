@@ -1,4 +1,4 @@
-import { Role } from "@prisma/client";
+import { PayrollStatus, Role } from "@prisma/client";
 import { ReportsRepository } from "./reports.repository";
 import { generateCSV } from "../../utils/export/csv";
 import { generateExcelBuffer } from "../../utils/export/excel";
@@ -17,6 +17,12 @@ const parseToDate = (value?: string) =>
 
 const MAX_REPORT_RANGE_DAYS = Number(process.env.REPORT_MAX_RANGE_DAYS || 31);
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
+const REPORT_SORT_FIELDS = [
+  "employeeName",
+  "employeeCode",
+  "periodStart",
+] as const;
+type ReportSortField = (typeof REPORT_SORT_FIELDS)[number];
 
 const parseEmployeeIds = (value: unknown) => {
   if (Array.isArray(value)) {
@@ -54,6 +60,15 @@ const normalizeReportQuery = (query: any, authUser: any, paginate = true) => {
         : (query.employeeId as string | undefined),
   });
   const role = query.role ? String(query.role) : undefined;
+  const payrollStatus = query.payrollStatus
+    ? String(query.payrollStatus)
+    : undefined;
+  const sortBy = query.sortBy
+    ? String(query.sortBy)
+    : "periodStart";
+  const sortOrder = query.sortOrder
+    ? String(query.sortOrder).toLowerCase()
+    : "desc";
 
   if (authUser.role === Role.USER && requestedEmployeeIds.length > 0) {
     const hasForbiddenEmployee = requestedEmployeeIds.some(
@@ -81,6 +96,21 @@ const normalizeReportQuery = (query: any, authUser: any, paginate = true) => {
 
   if (role && !Object.values(Role).includes(role as Role)) {
     throw new AppError("Invalid employee role filter", 400);
+  }
+
+  if (
+    payrollStatus &&
+    !Object.values(PayrollStatus).includes(payrollStatus as PayrollStatus)
+  ) {
+    throw new AppError("Invalid payroll status filter", 400);
+  }
+
+  if (!REPORT_SORT_FIELDS.includes(sortBy as ReportSortField)) {
+    throw new AppError("Invalid report sort field", 400);
+  }
+
+  if (sortOrder !== "asc" && sortOrder !== "desc") {
+    throw new AppError("sortOrder must be asc or desc", 400);
   }
 
   const employeeWhere = {
@@ -163,6 +193,9 @@ const normalizeReportQuery = (query: any, authUser: any, paginate = true) => {
     },
     fromDate,
     toDate,
+    payrollStatus: payrollStatus as PayrollStatus | undefined,
+    sortBy: sortBy as ReportSortField,
+    sortOrder: sortOrder as "asc" | "desc",
     page: pagination.page,
     limit: pagination.limit,
     skip: pagination.skip,
@@ -217,6 +250,7 @@ const allInOneExportColumns = [
   { header: "Advance Deduction Mode", key: "advanceDeductionMode", width: 26 },
   { header: "Manual Deduction Amount", key: "manualDeductionAmount", width: 26 },
   { header: "Manual Pending Balance", key: "manualPendingBalance", width: 26 },
+  { header: "Current Advance Balance", key: "currentAdvanceBalance", width: 26 },
   { header: "Carry Forward Applied", key: "carryForwardApplied", width: 24 },
   { header: "Total Deduction", key: "totalDeduction", width: 18 },
   { header: "Raw Final Salary", key: "rawFinalSalary", width: 18 },
@@ -318,7 +352,10 @@ const formatAllInOne = (p: any) => ({
   manualDeductionAmount:
     getAdvanceDeductionMode(p) === "MANUAL" ? getManualDeductionAmount(p) : 0,
   manualPendingBalance:
-    getAdvanceDeductionMode(p) === "MANUAL" ? getManualPendingBalance(p) : 0,
+    getAdvanceDeductionMode(p) === "MANUAL"
+      ? Number(p.currentAdvanceBalance ?? getManualPendingBalance(p))
+      : 0,
+  currentAdvanceBalance: Number(p.currentAdvanceBalance ?? 0),
   carryForwardApplied: Number(p.carryForwardApplied),
   totalDeduction: Number(p.totalDeduction),
   rawFinalSalary: Number(p.rawFinalSalary),
@@ -388,6 +425,7 @@ const formatAllInOneForExport = (p: any) => {
     "Advance Deduction Mode": item.advanceDeductionMode,
     "Manual Deduction Amount": item.manualDeductionAmount,
     "Manual Pending Balance": item.manualPendingBalance,
+    "Current Advance Balance": item.currentAdvanceBalance,
     "Carry Forward Applied": item.carryForwardApplied,
     "Total Deduction": item.totalDeduction,
     "Raw Final Salary": item.rawFinalSalary,
@@ -417,6 +455,7 @@ const allInOneHumanExportKeys = [
   "Advance Deduction Mode",
   "Manual Deduction Amount",
   "Manual Pending Balance",
+  "Current Advance Balance",
   "Carry Forward Applied",
   "Total Deduction",
   "Raw Final Salary",

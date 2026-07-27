@@ -100,6 +100,27 @@ export class AdvanceRepository {
     });
   }
 
+  static findByEmployeeAndDate(employeeId: string, date: Date) {
+    return prisma.advancePayment.findFirst({
+      where: { employeeId, date },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      include: {
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            name: true,
+            role: true,
+            status: true,
+            salaryType: true,
+            advanceDeductionMode: true,
+            joiningDate: true,
+          },
+        },
+      },
+    });
+  }
+
   static listAll(params: {
     skip: number;
     take: number;
@@ -476,6 +497,52 @@ export class AdvanceRepository {
         },
       },
     });
+  }
+
+  static listManualDeductions(params: {
+    skip: number;
+    take: number;
+    employeeId?: string;
+    employeeWhere?: Prisma.EmployeeWhereInput;
+    from?: Date;
+    to?: Date;
+  }) {
+    const where: Prisma.AdvanceManualDeductionWhereInput = {
+      ...(params.employeeId
+        ? { employeeId: params.employeeId }
+        : params.employeeWhere && { employee: params.employeeWhere }),
+      ...((params.from || params.to) && {
+        periodStart: {
+          ...(params.to && { lte: params.to }),
+        },
+        periodEnd: {
+          ...(params.from && { gte: params.from }),
+        },
+      }),
+    };
+
+    return Promise.all([
+      readPrisma.advanceManualDeduction.findMany({
+        where,
+        skip: params.skip,
+        take: params.take,
+        include: {
+          employee: {
+            select: {
+              id: true,
+              employeeCode: true,
+              name: true,
+              phone: true,
+              department: true,
+              designation: true,
+              salaryType: true,
+            },
+          },
+        },
+        orderBy: [{ periodStart: "desc" }, { createdAt: "desc" }],
+      }),
+      readPrisma.advanceManualDeduction.count({ where }),
+    ]);
   }
 
   static getPayrollSnapshot(payrollId: string) {

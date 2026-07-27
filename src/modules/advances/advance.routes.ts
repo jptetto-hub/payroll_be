@@ -63,6 +63,12 @@ router.delete(
 );
 
 router.get(
+  "/manual-deductions",
+  requireActionPermission("advance.view_all"),
+  AdvanceController.listManualDeductions,
+);
+
+router.get(
   "/",
   requireActionPermission("advance.view_all"),
   AdvanceController.list,

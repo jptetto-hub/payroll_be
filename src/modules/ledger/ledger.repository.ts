@@ -46,6 +46,8 @@ const ledgerPayrollDetailSelect = {
 const parseDateStart = (value?: string) =>
   value ? new Date(`${value}T00:00:00.000Z`) : undefined;
 
+const roundMoney = (amount: number) => Math.round(amount * 100) / 100;
+
 const parseDateEnd = (value?: string) =>
   value ? new Date(`${value}T23:59:59.999Z`) : undefined;
 
@@ -109,6 +111,65 @@ export class LedgerRepository {
   }) {
     return prisma.ledgerEntry.create({
       data,
+    });
+  }
+
+  static async syncAdvanceEntry(params: {
+    employeeId: string;
+    advanceId: string;
+    amount?: number;
+    date?: Date;
+    remove?: boolean;
+  }) {
+    return prisma.$transaction(async (tx) => {
+      const entryWhere = {
+        employeeId: params.employeeId,
+        type: LedgerType.ADVANCE,
+        referenceId: params.advanceId,
+        payrollId: null,
+      };
+
+      if (params.remove) {
+        await tx.ledgerEntry.deleteMany({ where: entryWhere });
+      } else {
+        const updated = await tx.ledgerEntry.updateMany({
+          where: entryWhere,
+          data: {
+            ...(params.amount !== undefined && { debit: params.amount }),
+            ...(params.date && { date: params.date }),
+          },
+        });
+        if (updated.count === 0 && params.amount !== undefined && params.date) {
+          await tx.ledgerEntry.create({
+            data: {
+              employeeId: params.employeeId,
+              type: LedgerType.ADVANCE,
+              referenceId: params.advanceId,
+              debit: params.amount,
+              credit: 0,
+              balance: 0,
+              date: params.date,
+            },
+          });
+        }
+      }
+
+      const entries = await tx.ledgerEntry.findMany({
+        where: { employeeId: params.employeeId },
+        orderBy: [{ date: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+        select: { id: true, debit: true, credit: true },
+      });
+
+      let balance = 0;
+      for (const entry of entries) {
+        balance = roundMoney(
+          balance + Number(entry.credit) - Number(entry.debit),
+        );
+        await tx.ledgerEntry.update({
+          where: { id: entry.id },
+          data: { balance },
+        });
+      }
     });
   }
 

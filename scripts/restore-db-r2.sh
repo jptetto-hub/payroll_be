@@ -8,11 +8,11 @@ source "$SCRIPT_DIR/db-common.sh"
 umask 077
 
 require_command aws
-require_command grep
 require_command gzip
 require_command node
 require_command psql
 require_command sed
+require_command zgrep
 
 PSQL_BIN=$(resolve_pg_command psql)
 PRISMA_BIN="$BACKEND_DIR/node_modules/.bin/prisma"
@@ -90,8 +90,7 @@ aws \
 
 gzip -t "$BACKUP_FILE"
 
-if ! gzip -dc "$BACKUP_FILE" |
-  grep -F 'CREATE TABLE public._prisma_migrations' >/dev/null; then
+if ! zgrep -Fq 'CREATE TABLE public._prisma_migrations' "$BACKUP_FILE"; then
   echo "R2 restore blocked: backup does not contain the Prisma migration table"
   exit 1
 fi
@@ -150,7 +149,8 @@ echo "Restoring s3://$R2_BUCKET/$OBJECT_KEY into $DATABASE_TARGET..."
   gzip -dc "$BACKUP_FILE" |
     sed \
       -e '/^DROP SCHEMA \(IF EXISTS \)\{0,1\}public;$/d' \
-      -e '/^CREATE SCHEMA public;$/d'
+      -e '/^CREATE SCHEMA public;$/d' \
+      -e '/^ALTER .* OWNER TO .*;$/d'
 } |
   "$PSQL_BIN" \
     "$DATABASE_OPERATION_URL" \

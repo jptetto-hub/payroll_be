@@ -240,6 +240,17 @@ export class LedgerService {
     return entry;
   }
 
+  static async syncAdvanceLedger(params: {
+    employeeId: string;
+    advanceId: string;
+    amount?: number;
+    date?: Date;
+    remove?: boolean;
+  }) {
+    await LedgerRepository.syncAdvanceEntry(params);
+    this.invalidateReadCaches();
+  }
+
   static async createPayrollLedger(params: {
     employeeId: string;
     payrollId: string;
