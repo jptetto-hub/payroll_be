@@ -12,7 +12,8 @@ const execFileAsync = promisify(execFile);
 const BACKEND_DIR = path.resolve(__dirname, "../../..");
 const SCRIPTS_DIR = path.join(BACKEND_DIR, "scripts");
 const VALID_BACKUP_TYPES = ["daily", "weekly", "monthly", "full"] as const;
-const RETENTION_BACKUP_TYPES = ["daily", "weekly", "monthly"] as const;
+const RETENTION_BACKUP_TYPES = ["daily", "weekly", "monthly", "full"] as const;
+const FULL_BACKUP_RETENTION = 5;
 const BUSINESS_TABLES = [
   "Payslip",
   "PayrollCarryForward",
@@ -105,7 +106,7 @@ const runAws = async (args: string[]) => {
 
 const parseBackupType = (value: unknown): BackupType => {
   if (typeof value !== "string" || !VALID_BACKUP_TYPES.includes(value as BackupType)) {
-    throw new AppError("backupType must be daily, weekly, or monthly", 400);
+    throw new AppError("backupType must be daily, weekly, monthly, or full", 400);
   }
 
   return value as BackupType;
@@ -294,6 +295,7 @@ export class CloudBackupService {
         dailyDays: setting.dailyBackupRetention ?? 10,
         weeklyWeeks: setting.weeklyBackupRetention ?? 6,
         monthlyMonths: setting.monthlyBackupRetention ?? 4,
+        fullRestorePoints: FULL_BACKUP_RETENTION,
         remoteDeleteEnabled:
           setting.remoteBackupDeleteEnabled ??
           (process.env.R2_REMOTE_DELETE_ENABLED === "true"),
@@ -364,6 +366,7 @@ export class CloudBackupService {
       daily: retention.dailyDays,
       weekly: retention.weeklyWeeks,
       monthly: retention.monthlyMonths,
+      full: retention.fullRestorePoints,
     });
     const dryRun = params.dryRun !== false;
 
@@ -391,7 +394,14 @@ export class CloudBackupService {
     const validKey = validateObjectKey(objectKey);
 
     if (validKey.startsWith("full/")) {
-      throw new AppError("Full backups are restore-only and cannot be deleted", 409);
+      const { objects } = await this.listBackups();
+      const latestFullBackup = objects.find((item) => item.type === "full");
+      if (latestFullBackup?.key === validKey) {
+        throw new AppError(
+          "The latest full restore point is protected and cannot be deleted",
+          409,
+        );
+      }
     }
 
     const setting = await SettingsService.getSystemSettingCached();

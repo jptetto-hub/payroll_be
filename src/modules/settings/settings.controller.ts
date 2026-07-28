@@ -4,6 +4,23 @@ import { AuditLogService } from "../audit-logs/audit-log.service";
 import { PermissionService } from "../permissions/permission.service";
 
 export class SettingsController {
+  static async getOrganizationTimezone(
+    _req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const setting = await SettingsService.getSystemSettingCached();
+      res.json({
+        success: true,
+        message: "Organization timezone fetched successfully",
+        data: { organizationTimezone: setting.organizationTimezone },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async getMyPermissions(req: Request, res: Response, next: NextFunction) {
     try {
       const permissions = await SettingsService.getRolePermissions();

@@ -24,6 +24,10 @@ router.get(
 );
 
 router.get("/date-selection-mode", SettingsController.getDateSelectionMode);
+router.get(
+  "/organization-timezone",
+  SettingsController.getOrganizationTimezone,
+);
 
 router.get(
   "/permissions",

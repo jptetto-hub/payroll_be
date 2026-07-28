@@ -1,4 +1,5 @@
 import { prisma } from "../config/prisma";
+import { getOrganizationTimezone } from "../config/timezone";
 import { CacheService } from "../utils/cache";
 
 const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -297,6 +298,7 @@ export class OvertimeService {
         otOverrideReason: null,
         otBreakdown: {
           mode: "MULTI_RANGE",
+          organizationTimezone: getOrganizationTimezone(),
           workHourSettingId: setting.id,
           workStartTime: setting.workStartTime,
           workEndTime: setting.workEndTime,
@@ -347,6 +349,7 @@ export class OvertimeService {
         otOverrideReason: params.otOverrideReason?.trim() ?? null,
         otBreakdown: {
           mode: "MANUAL",
+          organizationTimezone: getOrganizationTimezone(),
           workHourSettingId: setting.id,
           workStartTime: setting.workStartTime,
           workEndTime: setting.workEndTime,
@@ -387,6 +390,7 @@ export class OvertimeService {
       otOverrideReason: null,
       otBreakdown: {
         mode: "AUTO",
+        organizationTimezone: getOrganizationTimezone(),
         workHourSettingId: setting.id,
         workStartTime: setting.workStartTime,
         workEndTime: setting.workEndTime,

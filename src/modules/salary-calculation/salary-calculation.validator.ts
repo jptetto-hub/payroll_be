@@ -12,6 +12,8 @@ const lateDeductionAllocationSchema = z.object({
         employeeId: z.string().uuid("Valid employeeId is required"),
         salaryDeductionAmount: z.number().min(0).optional(),
         advanceDeductionAmount: z.number().min(0).optional(),
+        lateMinutes: z.number().int().min(0).max(1440).optional(),
+        lateDate: z.string().regex(dateOnlyRegex, "lateDate must be YYYY-MM-DD").optional(),
       }),
     )
     .optional(),
@@ -66,6 +68,8 @@ export const lateDeductionPreviewSchema = z.object({
           employeeId: z.string().uuid("Valid employeeId is required"),
           salaryDeductionAmount: z.number().min(0).optional(),
           advanceDeductionAmount: z.number().min(0).optional(),
+          lateMinutes: z.number().int().min(0).max(1440).optional(),
+          lateDate: z.string().regex(dateOnlyRegex, "lateDate must be YYYY-MM-DD").optional(),
         }),
       )
       .optional(),

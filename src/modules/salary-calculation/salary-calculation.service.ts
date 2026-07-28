@@ -169,6 +169,8 @@ export type LateDeductionAllocationInput = {
     employeeId: string;
     salaryDeductionAmount?: number;
     advanceDeductionAmount?: number;
+    lateMinutes?: number;
+    lateDate?: string;
   }>;
 };
 
@@ -1247,6 +1249,8 @@ export class SalaryCalculationService {
       employeeId: string;
       salaryDeductionAmount?: number;
       advanceDeductionAmount?: number;
+      lateMinutes?: number;
+      lateDate?: string;
     }>;
   }, options: { authUser?: { id: string; role: Role } } = {}) {
     const employees =
@@ -1295,7 +1299,57 @@ export class SalaryCalculationService {
             skipActivePayrollSnapshot: true,
           },
         );
-        const allocation = preview.advanceSummary.lateDeductionAllocation as any;
+        const requestedRow = data.rows?.find(
+          (row) => row.employeeId === employee.id,
+        );
+        let allocation = preview.advanceSummary.lateDeductionAllocation as any;
+        let calculatedLateDeduction = Number(
+          preview.result.lateDeductionTotal ?? preview.result.lateDeduction ?? 0,
+        );
+        let totalLateMinutes = Number(preview.result.lateMinutes ?? 0);
+
+        if (
+          requestedRow?.lateMinutes !== undefined &&
+          requestedRow.lateDate
+        ) {
+          const lateDate = parseDateOnly(requestedRow.lateDate);
+          const segment = preview.salaryBreakdown.find(
+            (item) =>
+              requestedRow.lateDate! >= item.segmentStart &&
+              requestedRow.lateDate! <= item.segmentEnd,
+          );
+
+          if (!segment) {
+            throw new Error("Salary rate is unavailable for the selected late date");
+          }
+
+          const setting = await OvertimeService.getSettingForDate(lateDate);
+          const regularHours = Math.max(
+            Number(setting.standardMinutes ?? 0) / 60,
+            1,
+          );
+          const hourlyRate = Number(segment.perDaySalary ?? 0) / regularHours;
+          totalLateMinutes = requestedRow.lateMinutes;
+          calculatedLateDeduction = roundMoney(
+            (hourlyRate * requestedRow.lateMinutes) / 60,
+          );
+          allocation = buildLateDeductionAllocation({
+            employeeId: employee.id,
+            employeeCode: employee.employeeCode,
+            employeeName: employee.name,
+            salaryType: employee.salaryType,
+            lateMinutes: totalLateMinutes,
+            lateDeductionTotal: calculatedLateDeduction,
+            pendingAdvanceBalance: Number(
+              allocation?.pendingAdvanceBalance ?? 0,
+            ),
+            input: {
+              calculationMode: data.calculationMode,
+              allocationMode: data.allocationMode,
+              rows: data.rows,
+            },
+          });
+        }
         const status = allocation?.warnings?.length ? "SKIPPED" : "SUCCESS";
 
         results.push({
@@ -1309,12 +1363,13 @@ export class SalaryCalculationService {
             employeeCode: employee.employeeCode,
             name: employee.name,
             salaryType: employee.salaryType,
-            lateDays: preview.salaryBreakdown.filter(
-              (segment) => Number(segment.lateMinutes ?? 0) > 0,
-            ).length,
-            totalLateMinutes: preview.result.lateMinutes ?? 0,
-            calculatedLateDeduction:
-              preview.result.lateDeductionTotal ?? preview.result.lateDeduction ?? 0,
+            lateDays: requestedRow?.lateMinutes
+              ? 1
+              : preview.salaryBreakdown.filter(
+                  (segment) => Number(segment.lateMinutes ?? 0) > 0,
+                ).length,
+            totalLateMinutes,
+            calculatedLateDeduction,
             pendingAdvanceBalance: allocation?.pendingAdvanceBalance ?? 0,
             salaryDeductionAmount: allocation?.salaryDeductionAmount ?? 0,
             advanceDeductionAmount: allocation?.advanceDeductionAmount ?? 0,
@@ -1322,6 +1377,19 @@ export class SalaryCalculationService {
               allocation?.remainingAdvanceBalance ?? 0,
             overflowMovedToSalary:
               allocation?.overflowMovedToSalary ?? 0,
+            grossSalary: Number(preview.result.grossSalary ?? 0),
+            scheduledAdvanceDeduction: Number(
+              preview.result.advanceDeduction ?? 0,
+            ),
+            estimatedFinalSalary: roundMoney(
+              Math.max(
+                Number(preview.result.grossSalary ?? 0) -
+                  Number(allocation?.salaryDeductionAmount ?? 0) -
+                  Number(preview.result.advanceDeduction ?? 0) -
+                  Number(preview.result.carryForwardApplied ?? 0),
+                0,
+              ),
+            ),
             calculationMode: allocation?.calculationMode ?? data.calculationMode,
             allocationMode: allocation?.allocationMode ?? data.allocationMode,
             warning: allocation?.warnings?.join(" ") || "",
