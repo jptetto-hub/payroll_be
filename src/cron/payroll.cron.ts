@@ -4,6 +4,7 @@ import { SchedulerService } from "../modules/scheduler/scheduler.service";
 import { payrollSchedulerQueue } from "../jobs/payrollScheduler.queue";
 import { logger } from "../config/logger";
 import { getConfiguredTimezone } from "../config/timezone";
+import { assertCurrentTenantActive, requireTenantSlugForJob } from "../jobs/job-tenant";
 
 const DAILY_CATCH_UP_CRON_EXPRESSION =
   process.env.PAYROLL_CRON_CATCH_UP_EXPRESSION || "5 0 * * *";
@@ -48,6 +49,7 @@ async function enqueuePayrollIfPending(params: {
   salaryTypes?: SalaryType[];
   reason: "CRON_DUE_TIME" | "DAILY_CATCH_UP" | "STARTUP_CATCH_UP";
 }) {
+  await assertCurrentTenantActive();
   const setting = await SchedulerRepository.getSystemSetting();
 
   if (setting && !setting.autoPayrollEnabled) {
@@ -110,6 +112,7 @@ async function enqueuePayrollIfPending(params: {
     "manual-payroll-run",
     {
       runId: run.id,
+      tenantSlug: requireTenantSlugForJob(),
       triggeredBy: undefined,
       triggeredByType: "CRON",
       salaryTypes,
@@ -138,6 +141,7 @@ export const startPayrollCron = async () => {
     MANUAL_ADVANCE_REMINDER_CRON_EXPRESSION,
     async () => {
       try {
+        await assertCurrentTenantActive();
         const salaryTypes = getDueSalaryTypes(new Date(), cronTimezone);
 
         if (salaryTypes.length === 0) {

@@ -7,6 +7,8 @@ import { logger } from "../../config/logger";
 import { AppError } from "../../shared/utils/app-error";
 import { SystemRestartService } from "./system-restart.service";
 import { SettingsService } from "../settings/settings.service";
+import { getTenantContext } from "../../config/tenant-context";
+import { PlatformOperationsService } from "../platform/platform-operations.service";
 
 const execFileAsync = promisify(execFile);
 const BACKEND_DIR = path.resolve(__dirname, "../../..");
@@ -35,7 +37,7 @@ const BUSINESS_TABLES = [
 ];
 
 type BackupType = (typeof VALID_BACKUP_TYPES)[number];
-type OperationType = "BACKUP" | "RESTORE";
+type OperationType = "BACKUP" | "RESTORE" | "VERIFY";
 type OperationStatus = "RUNNING" | "COMPLETED" | "FAILED";
 
 type Operation = {
@@ -112,10 +114,22 @@ const parseBackupType = (value: unknown): BackupType => {
   return value as BackupType;
 };
 
-const validateObjectKey = (value: unknown) => {
+const getCompanyBackupPrefix = (tenantSlug: string) =>
+  `companies/${tenantSlug}`;
+
+const getRelativeBackupKey = (key: string) =>
+  key.replace(/^companies\/[a-z0-9-]+\//, "");
+
+const validateObjectKey = (
+  value: unknown,
+  expectedPrefix: string,
+) => {
   if (
     typeof value !== "string" ||
-    !/^(daily|weekly|monthly|full)\/payroll_[A-Za-z0-9_-]+\.sql\.gz$/.test(value)
+    !value.startsWith(`${expectedPrefix}/`) ||
+    !/^(daily|weekly|monthly|full)\/payroll_[A-Za-z0-9_-]+\.sql\.gz(?:\.enc)?$/.test(
+      getRelativeBackupKey(value),
+    )
   ) {
     throw new AppError("Invalid backup object key", 400);
   }
@@ -130,6 +144,7 @@ const runScriptOperation = (params: {
   env?: NodeJS.ProcessEnv;
   backupType?: BackupType;
   objectKey?: string;
+  onComplete?: (result: { code: number; output: string }) => Promise<void>;
 }) => {
   if (activeOperationId) {
     throw new AppError("Another backup or restore operation is already running", 409);
@@ -168,7 +183,7 @@ const runScriptOperation = (params: {
     operation.status = code === 0 ? "COMPLETED" : "FAILED";
     operation.message =
       code === 0
-        ? `${params.type === "BACKUP" ? "Backup" : "Restore"} completed`
+        ? `${params.type === "BACKUP" ? "Backup" : params.type === "RESTORE" ? "Restore" : "Restore verification"} completed`
         : output.trim() || `Operation failed with exit code ${code}`;
     operation.completedAt = new Date().toISOString();
     activeOperationId = null;
@@ -179,6 +194,11 @@ const runScriptOperation = (params: {
         "Cloud database restore completed",
       ).catch((error) => {
         logger.error({ error }, "Failed to mark service restart required");
+      });
+    }
+    if (params.onComplete) {
+      void params.onComplete({ code: code ?? 1, output }).catch((error) => {
+        logger.error({ error, operation }, "Backup operation completion hook failed");
       });
     }
   });
@@ -194,13 +214,14 @@ const getIsoWeekStart = (year: number, week: number) => {
 };
 
 const getBackupDate = (key: string) => {
-  const daily = key.match(/^daily\/payroll_(\d{4})-(\d{2})-(\d{2})_/);
+  const relativeKey = getRelativeBackupKey(key);
+  const daily = relativeKey.match(/^daily\/payroll_(\d{4})-(\d{2})-(\d{2})_/);
   if (daily) return new Date(Date.UTC(Number(daily[1]), Number(daily[2]) - 1, Number(daily[3])));
 
-  const weekly = key.match(/^weekly\/payroll_week_(\d{4})-(\d{2})\.sql\.gz$/);
+  const weekly = relativeKey.match(/^weekly\/payroll_week_(\d{4})-(\d{2})\.sql\.gz(?:\.enc)?$/);
   if (weekly) return getIsoWeekStart(Number(weekly[1]), Number(weekly[2]));
 
-  const monthly = key.match(/^monthly\/payroll_(\d{4})-(\d{2})\.sql\.gz$/);
+  const monthly = relativeKey.match(/^monthly\/payroll_(\d{4})-(\d{2})\.sql\.gz(?:\.enc)?$/);
   if (monthly) return new Date(Date.UTC(Number(monthly[1]), Number(monthly[2]) - 1, 1));
 
   return null;
@@ -234,12 +255,28 @@ export class CloudBackupService {
   static async listBackups() {
     const config = getR2Config();
     const setting = await SettingsService.getSystemSettingCached();
-    const raw = await runAws(["s3api", "list-objects-v2", "--bucket", config.bucket, "--output", "json"]);
+    const tenantSlug = await SettingsService.getBackupTenantSlug();
+    const prefix = getCompanyBackupPrefix(tenantSlug);
+    const raw = await runAws([
+      "s3api",
+      "list-objects-v2",
+      "--bucket",
+      config.bucket,
+      "--prefix",
+      `${prefix}/`,
+      "--output",
+      "json",
+    ]);
     const objects = ((JSON.parse(raw || "{}").Contents ?? []) as R2Object[])
-      .filter((item) => /^(daily|weekly|monthly|full)\//.test(item.Key))
+      .filter((item) =>
+        /^(daily|weekly|monthly|full)\/payroll_[A-Za-z0-9_-]+\.sql\.gz(?:\.enc)?$/.test(
+          getRelativeBackupKey(item.Key),
+        ),
+      )
       .map((item) => ({
         key: item.Key,
-        type: item.Key.split("/")[0] as BackupType,
+        relativeKey: getRelativeBackupKey(item.Key),
+        type: getRelativeBackupKey(item.Key).split("/")[0] as BackupType,
         lastModified: item.LastModified,
         sizeBytes: item.Size,
         etag: item.ETag?.replaceAll('"', ""),
@@ -274,27 +311,33 @@ export class CloudBackupService {
     ).padStart(2, "0")}`;
     const manualAllowed = {
       daily: !objects.some((item) =>
-        item.key.startsWith(`daily/payroll_${yesterdayKey}_`),
+        item.relativeKey.startsWith(`daily/payroll_${yesterdayKey}_`),
       ),
       weekly: !objects.some(
-        (item) => item.key === `weekly/payroll_week_${previousIsoWeek}.sql.gz`,
+        (item) =>
+        item.relativeKey === `weekly/payroll_week_${previousIsoWeek}.sql.gz` ||
+        item.relativeKey === `weekly/payroll_week_${previousIsoWeek}.sql.gz.enc`,
       ),
       monthly: !objects.some(
-        (item) => item.key === `monthly/payroll_${previousMonth}.sql.gz`,
+        (item) =>
+          item.relativeKey === `monthly/payroll_${previousMonth}.sql.gz` ||
+          item.relativeKey === `monthly/payroll_${previousMonth}.sql.gz.enc`,
       ),
       full: !objects.some((item) =>
-        item.key.startsWith(`full/payroll_${yesterdayKey}_`),
+        item.relativeKey.startsWith(`full/payroll_${yesterdayKey}_`),
       ),
     };
 
     return {
       bucket: config.bucket,
+      tenantSlug,
+      prefix,
       objects,
       manualAllowed,
       retention: {
-        dailyDays: setting.dailyBackupRetention ?? 10,
-        weeklyWeeks: setting.weeklyBackupRetention ?? 6,
-        monthlyMonths: setting.monthlyBackupRetention ?? 4,
+        dailyDays: setting.dailyBackupRetention ?? 7,
+        weeklyWeeks: setting.weeklyBackupRetention ?? 4,
+        monthlyMonths: setting.monthlyBackupRetention ?? 12,
         fullRestorePoints: FULL_BACKUP_RETENTION,
         remoteDeleteEnabled:
           setting.remoteBackupDeleteEnabled ??
@@ -308,6 +351,7 @@ export class CloudBackupService {
   static async startBackup(value: unknown) {
     const backupType = parseBackupType(value);
     const overview = await this.listBackups();
+    const setting = await SettingsService.getSystemSettingCached();
 
     if (!overview.manualAllowed[backupType]) {
       throw new AppError(
@@ -320,24 +364,38 @@ export class CloudBackupService {
       type: "BACKUP",
       scriptName: "backup-db-r2.sh",
       backupType,
-      env: { R2_BACKUP_MODE: backupType },
+      env: {
+        R2_BACKUP_MODE: backupType,
+        R2_TENANT_SLUG: overview.tenantSlug,
+        TZ: setting.organizationTimezone,
+      },
     });
   }
 
-  static startScheduledBackup() {
+  static async startScheduledBackup() {
+    const tenantSlug = await SettingsService.getBackupTenantSlug();
+    const setting = await SettingsService.getSystemSettingCached();
     return runScriptOperation({
       type: "BACKUP",
       scriptName: "backup-db-r2.sh",
-      env: { R2_BACKUP_MODE: "scheduled" },
+      env: {
+        R2_BACKUP_MODE: "scheduled",
+        R2_TENANT_SLUG: tenantSlug,
+        TZ: setting.organizationTimezone,
+      },
     });
   }
 
-  static startRestore(objectKey: unknown, confirmation: unknown) {
+  static async startRestore(objectKey: unknown, confirmation: unknown) {
     if (confirmation !== "RESTORE_DATABASE") {
       throw new AppError("Type RESTORE_DATABASE to confirm restore", 400);
     }
 
-    const validKey = validateObjectKey(objectKey);
+    const tenantSlug = await SettingsService.getBackupTenantSlug();
+    const validKey = validateObjectKey(
+      objectKey,
+      getCompanyBackupPrefix(tenantSlug),
+    );
     return runScriptOperation({
       type: "RESTORE",
       scriptName: "restore-db-r2.sh",
@@ -346,6 +404,31 @@ export class CloudBackupService {
       env: {
         CONFIRM_DB_RESTORE: "RESTORE_DATABASE",
         ALLOW_PRODUCTION_DB_RESTORE: "true",
+        R2_TENANT_SLUG: tenantSlug,
+      },
+    });
+  }
+
+  static async startVerification(objectKey: unknown) {
+    const tenant = getTenantContext();
+    if (!tenant) throw new AppError("Tenant context is required", 400);
+    const validKey = validateObjectKey(
+      objectKey,
+      getCompanyBackupPrefix(tenant.slug),
+    );
+    return runScriptOperation({
+      type: "VERIFY",
+      scriptName: "verify-backup-r2.sh",
+      args: [validKey],
+      objectKey: validKey,
+      env: { R2_TENANT_SLUG: tenant.slug },
+      onComplete: async ({ code, output }) => {
+        await PlatformOperationsService.recordBackupVerification({
+          companyId: tenant.id,
+          objectKey: validKey,
+          status: code === 0 ? "PASSED" : "FAILED",
+          details: { output: output.slice(-2000), isolatedRestore: true },
+        });
       },
     });
   }
@@ -391,9 +474,13 @@ export class CloudBackupService {
   }
 
   static async deleteBackup(objectKey: unknown, confirmation: unknown) {
-    const validKey = validateObjectKey(objectKey);
+    const tenantSlug = await SettingsService.getBackupTenantSlug();
+    const validKey = validateObjectKey(
+      objectKey,
+      getCompanyBackupPrefix(tenantSlug),
+    );
 
-    if (validKey.startsWith("full/")) {
+    if (getRelativeBackupKey(validKey).startsWith("full/")) {
       const { objects } = await this.listBackups();
       const latestFullBackup = objects.find((item) => item.type === "full");
       if (latestFullBackup?.key === validKey) {

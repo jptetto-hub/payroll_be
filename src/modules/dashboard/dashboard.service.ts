@@ -14,6 +14,7 @@ import {
 import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
 import { AppError } from "../../shared/utils/app-error";
 import { CacheService } from "../../utils/cache";
+import { isSelfServiceRole } from "../../shared/security/role-policy";
 
 const parseFromDate = (value?: string) =>
   value ? new Date(`${value}T00:00:00.000Z`) : undefined;
@@ -70,7 +71,7 @@ const getEmployeeScope = (query: any, user: any) =>
   }).employeeWhere;
 
 const getDirectEmployeeId = (query: any, user: any) => {
-  if (user.role === Role.USER) return user.id;
+  if (isSelfServiceRole(user.role)) return user.id;
 
   return query.employeeId && query.employeeId !== "all"
     ? query.employeeId

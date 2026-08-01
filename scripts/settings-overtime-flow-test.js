@@ -1,13 +1,13 @@
 /* eslint-disable no-console */
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:5000";
+const COMPANY_SLUG = process.env.COMPANY_SLUG;
+const TEST_OTP = process.env.TEST_OTP || process.env.ADMIN_OTP;
 
 const USER_PHONE = process.env.USER_PHONE;
 const USER_PASSWORD = process.env.USER_PASSWORD;
 const ADMIN_PHONE = process.env.ADMIN_PHONE;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const SUPER_ADMIN_PHONE = process.env.SUPER_ADMIN_PHONE;
-const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD;
 
 const EMPLOYEE_ID = process.env.WEEKLY_EMPLOYEE_ID || process.env.EMPLOYEE_ID;
 const APRIL_EFFECTIVE_DATE = process.env.APRIL_WORK_HOUR_EFFECTIVE_DATE || "2026-04-01";
@@ -85,7 +85,7 @@ async function login(label, phone, password) {
     return null;
   }
 
-  const res = await request("POST", "/api/auth/login", { body: { phone, password } });
+  const res = await request("POST", "/api/auth/login", { body: { companySlug: COMPANY_SLUG, phone, password, ...(TEST_OTP ? { otp: TEST_OTP } : {}) } });
   const token = extractToken(res.data);
 
   if (res.ok && token) {
@@ -258,8 +258,7 @@ async function main() {
 
   const userToken = await login("USER", USER_PHONE, USER_PASSWORD);
   const adminToken = await login("ADMIN", ADMIN_PHONE, ADMIN_PASSWORD);
-  const superAdminToken = await login("SUPER_ADMIN", SUPER_ADMIN_PHONE, SUPER_ADMIN_PASSWORD);
-  const privilegedToken = superAdminToken || adminToken;
+  const privilegedToken = adminToken;
 
   await expectBlocked("USER", "GET", "/api/settings/work-hours", userToken);
   await expectBlocked("USER", "POST", "/api/settings/work-hours", userToken, {
@@ -267,7 +266,9 @@ async function main() {
     workEndTime: "17:00",
     effectiveFromDate: MAY_EFFECTIVE_DATE,
   });
-  await expectBlocked("ADMIN", "GET", "/api/settings", adminToken);
+  const settingsAccess = await request("GET", "/api/settings", { token: adminToken });
+  if (settingsAccess.ok) pass("Company ADMIN can access tenant settings");
+  else fail("Company ADMIN tenant settings access failed", settingsAccess);
 
   await testInvalidWorkHour(privilegedToken);
 
@@ -285,7 +286,7 @@ async function main() {
     note: "TEST May 10 hour historical setting",
   });
 
-  const settings = await listWorkHourSettings("ADMIN/SUPER_ADMIN", privilegedToken);
+  const settings = await listWorkHourSettings("ADMIN", privilegedToken);
   const aprilSetting = settings.find((item) => String(item.effectiveFromDate || item.effectiveFrom || "").startsWith(APRIL_EFFECTIVE_DATE));
   const maySetting = settings.find((item) => String(item.effectiveFromDate || item.effectiveFrom || "").startsWith(MAY_EFFECTIVE_DATE));
 
@@ -299,8 +300,8 @@ async function main() {
   await testAttendanceRangeShowsOt(privilegedToken);
   await testSalaryPreviewWithOt(privilegedToken);
 
-  if (superAdminToken) {
-    const auditRes = await request("GET", "/api/audit-logs?page=1&limit=10", { token: superAdminToken });
+  if (adminToken) {
+    const auditRes = await request("GET", "/api/audit-logs?page=1&limit=10", { token: adminToken });
     if (auditRes.ok) pass("Audit logs can be checked after work-hour/OT operations");
     else warn("Audit logs check failed or route is restricted", { status: auditRes.status, data: auditRes.data });
   }

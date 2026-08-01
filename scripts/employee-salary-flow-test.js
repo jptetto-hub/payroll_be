@@ -1,11 +1,11 @@
 /* eslint-disable no-console */
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:5000";
+const COMPANY_SLUG = process.env.COMPANY_SLUG;
+const TEST_OTP = process.env.TEST_OTP || process.env.ADMIN_OTP;
 
 const ADMIN_PHONE = process.env.ADMIN_PHONE;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const SUPER_ADMIN_PHONE = process.env.SUPER_ADMIN_PHONE;
-const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD;
 
 const TEST_PASSWORD = process.env.TEST_EMPLOYEE_PASSWORD || "Password@123";
 
@@ -59,7 +59,7 @@ async function login(label, phone, password) {
   }
 
   const res = await request("POST", "/api/auth/login", {
-    body: { phone, password },
+    body: { companySlug: COMPANY_SLUG, phone, password, ...(TEST_OTP ? { otp: TEST_OTP } : {}) },
   });
 
   const token = getToken(res);
@@ -127,16 +127,10 @@ async function main() {
   console.log(`Running employee + salary flow test against: ${BASE_URL}`);
   console.log("This script creates clearly marked TEST employees and salary history records.");
 
-  const superAdminToken = await login(
-    "SUPER_ADMIN",
-    SUPER_ADMIN_PHONE,
-    SUPER_ADMIN_PASSWORD,
-  );
   const adminToken = await login("ADMIN", ADMIN_PHONE, ADMIN_PASSWORD);
-
-  const token = superAdminToken || adminToken;
+  const token = adminToken;
   if (!token) {
-    console.log("❌ No ADMIN/SUPER_ADMIN token available. Cannot continue.");
+    console.log("❌ No company ADMIN token available. Cannot continue.");
     process.exit(1);
   }
 

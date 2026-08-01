@@ -14,7 +14,7 @@ const router = Router();
 
 router.use(authMiddleware);
 
-router.get("/", requireActionPermission("role.manage"), RoleController.list);
+router.get("/", requireActionPermission("role.view"), RoleController.list);
 
 router.get(
   "/permissions",
@@ -30,7 +30,7 @@ router.post(
   RoleController.create,
 );
 
-router.get("/:id", requireActionPermission("role.manage"), RoleController.getById);
+router.get("/:id", requireActionPermission("role.view"), RoleController.getById);
 
 router.patch(
   "/:id",

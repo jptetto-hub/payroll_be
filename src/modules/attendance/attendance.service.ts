@@ -21,7 +21,10 @@ import { OvertimeService } from "../../services/overtime.service";
 import { AppError } from "../../shared/utils/app-error";
 import { CacheService } from "../../utils/cache";
 import { getBusinessDate } from "../../shared/time/business-date.util";
-import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
+import { assertEmployeeInScope, resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
+import {
+  isSelfServiceRole,
+} from "../../shared/security/role-policy";
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
@@ -122,25 +125,30 @@ const ensureAllowedEmployeeAccess = (
   targetEmployeeRole: Role,
   currentUserRole: Role,
 ) => {
-  if (currentUserRole === Role.ADMIN && targetEmployeeRole !== Role.USER) {
-    throw new Error("ADMIN can access attendance only for USER employees");
+  if (
+    !isSelfServiceRole(currentUserRole) &&
+    targetEmployeeRole === Role.SUPER_ADMIN
+  ) {
+    throw new AppError("Vendor identities are not attendance employees", 403);
   }
 };
 
 type AttendanceAuthUser = {
   id: string;
   role: Role;
+  accessScopes?: Array<any>;
 };
 
-const ensureWriteAccessToEmployee = (
+const ensureWriteAccessToEmployee = async (
   employee: { id: string; role: Role },
   authUser: AttendanceAuthUser,
 ) => {
-  if (authUser.role === Role.USER && employee.id !== authUser.id) {
+  if (isSelfServiceRole(authUser.role) && employee.id !== authUser.id) {
     throw new AppError("You can manage only your own attendance", 403);
   }
 
   ensureAllowedEmployeeAccess(employee.role, authUser.role);
+  await assertEmployeeInScope(authUser, employee.id);
 };
 
 type AttendanceOtInput = {
@@ -473,7 +481,7 @@ export class AttendanceService {
 
     if (employeeIds.length > 0) {
       if (
-        authUser.role === Role.USER &&
+        isSelfServiceRole(authUser.role) &&
         employeeIds.some((employeeId) => employeeId !== authUser.id)
       ) {
         throw new AppError("You can view only your own attendance", 403);
@@ -484,8 +492,7 @@ export class AttendanceService {
         skip,
         take,
         employeeIds,
-        employeeWhere:
-          authUser.role === Role.ADMIN ? { role: Role.USER } : employeeWhere,
+        employeeWhere,
         ...(query.status && { status: query.status }),
         ...(fromDate && { from: fromDate }),
         ...(toDate && { to: toDate }),
@@ -548,7 +555,7 @@ export class AttendanceService {
       throw new Error("Cannot add attendance for inactive employee");
     }
 
-    ensureWriteAccessToEmployee(employee, authUser);
+    await ensureWriteAccessToEmployee(employee, authUser);
 
     const attendanceDate = normalizeDate(data.date);
     ensureNotFutureDate(attendanceDate);
@@ -692,7 +699,7 @@ export class AttendanceService {
           );
         }
 
-        ensureWriteAccessToEmployee(employee, authUser);
+        await ensureWriteAccessToEmployee(employee, authUser);
         ensureNotFutureDate(attendanceDate);
         ensureDateOnOrAfterJoining({
           date: attendanceDate,
@@ -894,11 +901,12 @@ export class AttendanceService {
 
   static async listByEmployee(
     employeeId: string,
-    currentUserRole: Role,
-    currentUserId: string,
+    authUser: AttendanceAuthUser,
     query: any,
   ) {
-    if (currentUserRole === Role.USER && employeeId !== currentUserId) {
+    const currentUserRole = authUser.role;
+    const currentUserId = authUser.id;
+    if (isSelfServiceRole(currentUserRole) && employeeId !== currentUserId) {
       throw new AppError("You can view only your own attendance", 403);
     }
 
@@ -911,7 +919,7 @@ export class AttendanceService {
       page,
       limit,
     );
-    if (currentUserRole !== Role.USER) {
+    if (!isSelfServiceRole(currentUserRole)) {
       const employee =
         await AttendanceRepository.findEmployeeForRead(employeeId);
 
@@ -920,6 +928,7 @@ export class AttendanceService {
       }
 
       ensureAllowedEmployeeAccess(employee.role, currentUserRole);
+      await assertEmployeeInScope(authUser, employeeId);
     }
 
     const cached = await CacheService.get<any>(cacheKey);
@@ -948,7 +957,7 @@ export class AttendanceService {
     authUser: { id: string; role: Role },
     query: any,
   ) {
-    if (authUser.role === Role.USER && employeeId !== authUser.id) {
+    if (isSelfServiceRole(authUser.role) && employeeId !== authUser.id) {
       throw new AppError("You can view only your own attendance", 403);
     }
 
@@ -968,7 +977,7 @@ export class AttendanceService {
       page,
       limit,
     );
-    if (authUser.role !== Role.USER) {
+    if (!isSelfServiceRole(authUser.role)) {
       const employee =
         await AttendanceRepository.findEmployeeForRead(employeeId);
 
@@ -977,6 +986,7 @@ export class AttendanceService {
       }
 
       ensureAllowedEmployeeAccess(employee.role, authUser.role);
+      await assertEmployeeInScope(authUser, employeeId);
     }
 
     const cached = await CacheService.get<any>(cacheKey);
@@ -1049,7 +1059,7 @@ export class AttendanceService {
       throw new Error("Attendance record not found");
     }
 
-    ensureWriteAccessToEmployee(attendance.employee, authUser);
+    await ensureWriteAccessToEmployee(attendance.employee, authUser);
     assertWorkflowNotLocked(attendance as any);
 
     ensureNotFutureDate(attendance.date);
@@ -1161,7 +1171,7 @@ export class AttendanceService {
       throw new Error("Attendance record not found");
     }
 
-    ensureWriteAccessToEmployee(attendance.employee, authUser);
+    await ensureWriteAccessToEmployee(attendance.employee, authUser);
 
     const updated = await AttendanceRepository.updateWorkflow({
       id,
@@ -1198,7 +1208,7 @@ export class AttendanceService {
       throw new Error("Attendance record not found");
     }
 
-    ensureWriteAccessToEmployee(attendance.employee, authUser);
+    await ensureWriteAccessToEmployee(attendance.employee, authUser);
     assertWorkflowNotLocked(attendance as any);
     await assertAttendanceNotLocked(attendance.employeeId, attendance.date);
 
@@ -1235,7 +1245,7 @@ export class AttendanceService {
       throw new Error("Attendance record not found");
     }
 
-    ensureWriteAccessToEmployee(attendance.employee, authUser);
+    await ensureWriteAccessToEmployee(attendance.employee, authUser);
 
     const updated = await AttendanceRepository.updateWorkflow({
       id,
@@ -1263,8 +1273,11 @@ export class AttendanceService {
     authUser: AttendanceAuthUser,
     actingUserId?: string | null,
   ) {
-    if (authUser.role !== Role.SUPER_ADMIN) {
-      throw new AppError("Only SUPER_ADMIN can reopen attendance", 403);
+    if (
+      authUser.role !== Role.SUPER_ADMIN &&
+      authUser.role !== Role.ADMIN
+    ) {
+      throw new AppError("Only tenant administrators can reopen attendance", 403);
     }
 
     const attendance = await AttendanceRepository.findById(id);
@@ -1273,7 +1286,7 @@ export class AttendanceService {
       throw new Error("Attendance record not found");
     }
 
-    ensureWriteAccessToEmployee(attendance.employee, authUser);
+    await ensureWriteAccessToEmployee(attendance.employee, authUser);
     await assertAttendanceNotLocked(attendance.employeeId, attendance.date);
 
     const updated = await AttendanceRepository.updateWorkflow({
@@ -1415,8 +1428,11 @@ export class AttendanceService {
   }
 
   static async deleteAttendance(id: string, authUser: AttendanceAuthUser) {
-    if (authUser.role !== Role.SUPER_ADMIN) {
-      throw new AppError("Only SUPER_ADMIN can delete attendance", 403);
+    if (
+      authUser.role !== Role.SUPER_ADMIN &&
+      authUser.role !== Role.ADMIN
+    ) {
+      throw new AppError("Only tenant administrators can delete attendance", 403);
     }
 
     const attendance = await AttendanceRepository.findById(id);
@@ -1516,7 +1532,7 @@ export class AttendanceService {
       if (!attendance) continue;
 
       try {
-        ensureWriteAccessToEmployee(attendance.employee, authUser);
+        await ensureWriteAccessToEmployee(attendance.employee, authUser);
         assertWorkflowNotLocked(attendance as any);
         ensureNotFutureDate(attendance.date);
         ensureDateOnOrAfterJoining({
@@ -1693,8 +1709,11 @@ export class AttendanceService {
     authUser: AttendanceAuthUser,
     reason: string,
   ) {
-    if (authUser.role !== Role.SUPER_ADMIN) {
-      throw new AppError("Only SUPER_ADMIN can bulk delete attendance", 403);
+    if (
+      authUser.role !== Role.SUPER_ADMIN &&
+      authUser.role !== Role.ADMIN
+    ) {
+      throw new AppError("Only tenant administrators can bulk delete attendance", 403);
     }
 
     if (!reason || reason.trim().length < 5) {

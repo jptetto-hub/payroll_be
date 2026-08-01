@@ -451,7 +451,10 @@ export class ReportsRepository {
         AND (${salaryType ?? null}::text IS NULL OR p."salaryType"::text = ${salaryType ?? null})
         AND (${employeeId ?? null}::text IS NULL OR p."employeeId" = ${employeeId ?? null})
         AND (${employeeIdsCsv}::text IS NULL OR p."employeeId" = ANY(string_to_array(${employeeIdsCsv}, ',')))
-        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
+        AND (
+          ${employeeRole ?? null}::text IS NULL
+          OR e.role::text = ${employeeRole ?? null}
+        )
       GROUP BY p."salaryType"
       ORDER BY p."salaryType";
     `;
@@ -499,7 +502,10 @@ export class ReportsRepository {
         AND p."status" != 'CANCELLED'
         AND (${employeeId ?? null}::text IS NULL OR e.id = ${employeeId ?? null})
         AND (${employeeIdsCsv}::text IS NULL OR e.id = ANY(string_to_array(${employeeIdsCsv}, ',')))
-        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
+        AND (
+          ${employeeRole ?? null}::text IS NULL
+          OR e.role::text = ${employeeRole ?? null}
+        )
         AND (${cursor ?? null}::text IS NULL OR e.id > ${cursor ?? null})
       GROUP BY e.id, e."employeeCode", e.name, e."salaryType"
       ORDER BY e.id ASC
@@ -540,7 +546,10 @@ export class ReportsRepository {
         AND l.date <= ${to}
         AND (${employeeId ?? null}::text IS NULL OR l."employeeId" = ${employeeId ?? null})
         AND (${employeeIdsCsv}::text IS NULL OR l."employeeId" = ANY(string_to_array(${employeeIdsCsv}, ',')))
-        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
+        AND (
+          ${employeeRole ?? null}::text IS NULL
+          OR e.role::text = ${employeeRole ?? null}
+        )
       GROUP BY l.type
       ORDER BY l.type;
     `;
@@ -585,7 +594,10 @@ export class ReportsRepository {
         AND a.date <= ${to}
         AND (${employeeId ?? null}::text IS NULL OR a."employeeId" = ${employeeId ?? null})
         AND (${employeeIdsCsv}::text IS NULL OR a."employeeId" = ANY(string_to_array(${employeeIdsCsv}, ',')))
-        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
+        AND (
+          ${employeeRole ?? null}::text IS NULL
+          OR e.role::text = ${employeeRole ?? null}
+        )
       GROUP BY e.id, e."employeeCode", e.name
       ORDER BY e."employeeCode" ASC;
     `;
@@ -624,7 +636,10 @@ export class ReportsRepository {
       WHERE ap."isSettled" = false
         AND (${employeeId ?? null}::text IS NULL OR ap."employeeId" = ${employeeId ?? null})
         AND (${employeeIdsCsv}::text IS NULL OR ap."employeeId" = ANY(string_to_array(${employeeIdsCsv}, ',')))
-        AND (${employeeRole ?? null}::text IS NULL OR e.role::text = ${employeeRole ?? null})
+        AND (
+          ${employeeRole ?? null}::text IS NULL
+          OR e.role::text = ${employeeRole ?? null}
+        )
         AND (${salaryType ?? null}::text IS NULL OR e."salaryType"::text = ${salaryType ?? null})
       GROUP BY e.id, e."employeeCode", e.name, e."salaryType"
       ORDER BY "totalRemainingAmount" DESC;

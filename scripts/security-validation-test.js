@@ -1,13 +1,13 @@
 /* eslint-disable no-console */
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:5000";
+const COMPANY_SLUG = process.env.COMPANY_SLUG;
+const TEST_OTP = process.env.TEST_OTP || process.env.ADMIN_OTP;
 
 const USER_PHONE = process.env.USER_PHONE;
 const USER_PASSWORD = process.env.USER_PASSWORD;
 const ADMIN_PHONE = process.env.ADMIN_PHONE;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const SUPER_ADMIN_PHONE = process.env.SUPER_ADMIN_PHONE;
-const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD;
 
 let passCount = 0;
 let failCount = 0;
@@ -78,7 +78,7 @@ async function login(label, phone, password) {
   }
 
   const res = await request("POST", "/api/auth/login", {
-    body: { phone, password },
+    body: { companySlug: COMPANY_SLUG, phone, password, ...(TEST_OTP ? { otp: TEST_OTP } : {}) },
   });
   const token = extractToken(res.data);
 
@@ -136,7 +136,7 @@ async function testAuthSecurity() {
   expectErrorShape("Missing login body", res);
 
   res = await request("POST", "/api/auth/login", {
-    body: { phone: "0000000000", password: "wrong-password" },
+    body: { companySlug: COMPANY_SLUG, phone: "0000000000", password: "wrong-password" },
   });
   expectStatus("Invalid login", res, [400, 401]);
   expectErrorShape("Invalid login", res);
@@ -187,43 +187,17 @@ async function testRoleSecurity(userToken, adminToken, superAdminToken) {
 
   if (adminToken) {
     const fakeId = "00000000-0000-4000-8000-000000000000";
-    const adminBlocked = [
-      ["GET", "/api/settings", "ADMIN blocked from SUPER_ADMIN settings"],
-      [
-        "PATCH",
-        `/api/employees/${fakeId}/role`,
-        "ADMIN blocked from employee role change",
-        { body: { role: "ADMIN" } },
-      ],
-      [
-        "POST",
-        `/api/payroll/${fakeId}/recalculate`,
-        "ADMIN blocked from payroll recalculation",
-        { body: { reason: "Security test" } },
-      ],
-      [
-        "DELETE",
-        `/api/payroll/${fakeId}`,
-        "ADMIN blocked from payroll cancellation",
-        { body: { reason: "Security test" } },
-      ],
-    ];
-
-    for (const [method, path, name, options = {}] of adminBlocked) {
-      const res = await request(method, path, {
+    expectStatus("Company ADMIN settings access", await request("GET", "/api/settings", { token: adminToken }), [200]);
+    expectStatus("Company ADMIN user management access", await request("GET", "/api/users", { token: adminToken }), [200]);
+    expectStatus("Company ADMIN backup access is blocked", await request("GET", "/api/maintenance/backups", { token: adminToken }), [403]);
+    expectStatus(
+      "Company ADMIN cannot grant vendor SUPER_ADMIN",
+      await request("PATCH", `/api/employees/${fakeId}/role`, {
         token: adminToken,
-        ...options,
-      });
-      expectStatus(name, res, [401, 403]);
-      expectErrorShape(name, res);
-    }
-  }
-
-  if (superAdminToken) {
-    const res = await request("GET", "/api/users", {
-      token: superAdminToken,
-    });
-    expectStatus("SUPER_ADMIN privileged route access", res, [200]);
+        body: { role: "SUPER_ADMIN" },
+      }),
+      [403],
+    );
   }
 }
 
@@ -424,11 +398,7 @@ async function main() {
 
   const userToken = await login("USER", USER_PHONE, USER_PASSWORD);
   const adminToken = await login("ADMIN", ADMIN_PHONE, ADMIN_PASSWORD);
-  const superAdminToken = await login(
-    "SUPER_ADMIN",
-    SUPER_ADMIN_PHONE,
-    SUPER_ADMIN_PASSWORD,
-  );
+  const superAdminToken = null;
 
   await testRoleSecurity(userToken, adminToken, superAdminToken);
   await testValidation(userToken, adminToken, superAdminToken);

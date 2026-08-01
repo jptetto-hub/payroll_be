@@ -29,6 +29,8 @@ R2_WEEKLY_BACKUP_DAY=${R2_WEEKLY_BACKUP_DAY:-7}
 R2_MONTHLY_BACKUP_DAY=${R2_MONTHLY_BACKUP_DAY:-$(get_env_value R2_MONTHLY_BACKUP_DAY)}
 R2_MONTHLY_BACKUP_DAY=${R2_MONTHLY_BACKUP_DAY:-01}
 R2_BACKUP_MODE=${R2_BACKUP_MODE:-scheduled}
+R2_TENANT_SLUG=${R2_TENANT_SLUG:-$(get_env_value TENANT_SLUG)}
+R2_BACKUP_ENCRYPTION_KEY=${R2_BACKUP_ENCRYPTION_KEY:-$(get_env_value R2_BACKUP_ENCRYPTION_KEY)}
 
 if [ -z "${R2_ACCOUNT_ID:-}" ]; then
   echo "R2_ACCOUNT_ID is required"
@@ -44,6 +46,17 @@ if [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
   echo "R2_SECRET_ACCESS_KEY is required"
   exit 1
 fi
+
+if [[ ! "${R2_TENANT_SLUG:-}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+  echo "R2_TENANT_SLUG is required and must be a lowercase company slug"
+  exit 1
+fi
+
+if [ "${#R2_BACKUP_ENCRYPTION_KEY}" -lt 32 ]; then
+  echo "R2_BACKUP_ENCRYPTION_KEY is required and must contain at least 32 characters"
+  exit 1
+fi
+export R2_BACKUP_ENCRYPTION_KEY
 
 export AWS_ACCESS_KEY_ID=$R2_ACCESS_KEY_ID
 export AWS_SECRET_ACCESS_KEY=$R2_SECRET_ACCESS_KEY
@@ -61,9 +74,12 @@ DAY_OF_MONTH=$(date +"%d")
 PREVIOUS_ISO_WEEK=$(node -e 'const d = new Date(); d.setDate(d.getDate() - 7); const copy = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); const day = copy.getUTCDay() || 7; copy.setUTCDate(copy.getUTCDate() + 4 - day); const yearStart = new Date(Date.UTC(copy.getUTCFullYear(), 0, 1)); const week = Math.ceil((((copy.getTime() - yearStart.getTime()) / 86400000) + 1) / 7); console.log(`${copy.getUTCFullYear()}-${String(week).padStart(2, "0")}`);')
 PREVIOUS_MONTH=$(node -e 'const d = new Date(); d.setMonth(d.getMonth() - 1, 1); console.log(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);')
 TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/payroll-r2-backup.XXXXXX")
-BACKUP_FILE="$TEMP_DIR/payroll_${TIMESTAMP}.sql.gz"
+PLAIN_BACKUP_FILE="$TEMP_DIR/payroll_${TIMESTAMP}.sql.gz"
+BACKUP_FILE="${PLAIN_BACKUP_FILE}.enc"
+CHECKSUM_FILE="${BACKUP_FILE}.sha256"
 PERMISSION_CHECK_FILE="$TEMP_DIR/r2-permission-check.txt"
-PERMISSION_CHECK_KEY=".permission-check/upload-${TIMESTAMP}.txt"
+BACKUP_PREFIX="companies/${R2_TENANT_SLUG}"
+PERMISSION_CHECK_KEY="${BACKUP_PREFIX}/.permission-check/upload-${TIMESTAMP}.txt"
 
 cleanup() {
   rm -rf "$TEMP_DIR"
@@ -80,6 +96,13 @@ upload_backup() {
     s3 cp \
     "$BACKUP_FILE" \
     "s3://$R2_BUCKET/$object_key" \
+    --only-show-errors
+
+  aws \
+    --endpoint-url "$R2_ENDPOINT_URL" \
+    s3 cp \
+    "$CHECKSUM_FILE" \
+    "s3://$R2_BUCKET/${object_key}.sha256" \
     --only-show-errors
 
   aws \
@@ -128,14 +151,14 @@ echo "Creating compressed SQL backup from $DATABASE_TARGET..."
   --no-owner \
   --no-privileges \
   "$DATABASE_OPERATION_URL" |
-  gzip -9 > "$BACKUP_FILE"
+  gzip -9 > "$PLAIN_BACKUP_FILE"
 
-if [ ! -s "$BACKUP_FILE" ]; then
+if [ ! -s "$PLAIN_BACKUP_FILE" ]; then
   echo "R2 backup failed: compressed SQL file is empty"
   exit 1
 fi
 
-gzip -t "$BACKUP_FILE"
+gzip -t "$PLAIN_BACKUP_FILE"
 
 for table_name in \
   AdvancePayment \
@@ -164,31 +187,56 @@ for table_name in \
   UserRoleAssignment \
   WorkHourSetting \
   WorkerHeartbeat \
+  SalaryStructure \
+  SalaryStructureComponent \
+  Branch \
+  WorkLocation \
+  Shift \
+  ShiftAssignment \
+  Holiday \
+  LeaveType \
+  LeaveBalance \
+  LeaveRequest \
+  LeavePayrollAllocation \
+  AttendancePunch \
+  AttendanceRegularization \
+  StatutoryRuleVersion \
+  EmployeeStatutoryProfile \
+  PayrollStatutoryLine \
+  PayAdjustment \
+  FullAndFinalSettlement \
+  BankPaymentBatch \
+  NotificationOutbox \
   _prisma_migrations
 do
-  if ! zgrep -Fq "CREATE TABLE public.\"$table_name\"" "$BACKUP_FILE" &&
-    ! zgrep -Fq "CREATE TABLE public.$table_name" "$BACKUP_FILE"; then
+  if ! zgrep -Fq "CREATE TABLE public.\"$table_name\"" "$PLAIN_BACKUP_FILE" &&
+    ! zgrep -Fq "CREATE TABLE public.$table_name" "$PLAIN_BACKUP_FILE"; then
     echo "R2 backup failed: required table is missing from SQL dump: $table_name"
     exit 1
   fi
 done
 
+node "$SCRIPT_DIR/backup-crypto.mjs" encrypt "$PLAIN_BACKUP_FILE" "$BACKUP_FILE"
+write_sha256 "$BACKUP_FILE"
+mv "${BACKUP_FILE}.sha256" "$CHECKSUM_FILE"
+rm -f "$PLAIN_BACKUP_FILE"
+
 if [ "$R2_BACKUP_MODE" = "daily" ] || [ "$R2_BACKUP_MODE" = "scheduled" ]; then
-  upload_backup "daily/payroll_${DAILY_BACKUP_DATE}_${DAILY_BACKUP_TIME}.sql.gz"
+  upload_backup "${BACKUP_PREFIX}/daily/payroll_${DAILY_BACKUP_DATE}_${DAILY_BACKUP_TIME}.sql.gz.enc"
 fi
 
 if [ "$R2_BACKUP_MODE" = "full" ] || [ "$R2_BACKUP_MODE" = "scheduled" ]; then
-  upload_backup "full/payroll_${DAILY_BACKUP_DATE}_${DAILY_BACKUP_TIME}.sql.gz"
+  upload_backup "${BACKUP_PREFIX}/full/payroll_${DAILY_BACKUP_DATE}_${DAILY_BACKUP_TIME}.sql.gz.enc"
 fi
 
 if [ "$R2_BACKUP_MODE" = "weekly" ] ||
   { [ "$R2_BACKUP_MODE" = "scheduled" ] && [ "$DAY_OF_WEEK" = "$R2_WEEKLY_BACKUP_DAY" ]; }; then
-  upload_backup "weekly/payroll_week_${PREVIOUS_ISO_WEEK}.sql.gz"
+  upload_backup "${BACKUP_PREFIX}/weekly/payroll_week_${PREVIOUS_ISO_WEEK}.sql.gz.enc"
 fi
 
 if [ "$R2_BACKUP_MODE" = "monthly" ] ||
   { [ "$R2_BACKUP_MODE" = "scheduled" ] && [ "$DAY_OF_MONTH" = "$R2_MONTHLY_BACKUP_DAY" ]; }; then
-  upload_backup "monthly/payroll_${PREVIOUS_MONTH}.sql.gz"
+  upload_backup "${BACKUP_PREFIX}/monthly/payroll_${PREVIOUS_MONTH}.sql.gz.enc"
 fi
 
 echo "Cloudflare R2 backup completed."

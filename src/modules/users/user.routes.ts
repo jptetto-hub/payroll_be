@@ -39,7 +39,7 @@ router.patch(
 
 router.put(
   "/bulk/roles",
-  requireActionPermission("role.manage"),
+  requireActionPermission("role.assign"),
   sensitiveActionRateLimiter,
   validate(bulkAssignUserRolesSchema),
   UserController.bulkAssignRoles,
@@ -71,9 +71,16 @@ router.post(
   UserController.resetPassword,
 );
 
+router.post(
+  "/:id/reset-mfa",
+  requireActionPermission("user.reset_password"),
+  sensitiveActionRateLimiter,
+  UserController.resetMfa,
+);
+
 router.put(
   "/:id/roles",
-  requireActionPermission("role.manage"),
+  requireActionPermission("role.assign"),
   sensitiveActionRateLimiter,
   validate(assignUserRolesSchema),
   UserController.assignRoles,

@@ -6,7 +6,7 @@ export const errorRate = new Rate('errors');
 export const apiDuration = new Trend('api_duration_ms');
 
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:5000';
-const ADMIN_TOKEN = __ENV.ADMIN_TOKEN || __ENV.SUPER_ADMIN_TOKEN;
+const ADMIN_TOKEN = __ENV.ADMIN_TOKEN;
 const USER_TOKEN = __ENV.USER_TOKEN;
 const EMPLOYEE_ID = __ENV.EMPLOYEE_ID || __ENV.WEEKLY_EMPLOYEE_ID;
 const PAYROLL_ID = __ENV.PAYROLL_ID || __ENV.WEEKLY_PAYROLL_ID;

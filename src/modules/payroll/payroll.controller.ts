@@ -4,6 +4,7 @@ import { AuditLogService } from "../audit-logs/audit-log.service";
 import { SchedulerRunStatus } from "@prisma/client";
 import { SchedulerRepository } from "../scheduler/scheduler.repository";
 import { payrollSchedulerQueue } from "../../jobs/payrollScheduler.queue";
+import { requireTenantSlugForJob } from "../../jobs/job-tenant";
 import { PayrollRepository } from "./payroll.repository";
 
 type PayrollParams = {
@@ -111,6 +112,7 @@ export class PayrollController {
           "single-payroll-generation",
           {
             runId: run.id,
+            tenantSlug: requireTenantSlugForJob(),
             employeeId: req.body.employeeId,
             periodStart: req.body.periodStart,
             periodEnd: req.body.periodEnd,
@@ -247,6 +249,7 @@ export class PayrollController {
             "single-payroll-generation",
             {
               runId: run.id,
+              tenantSlug: requireTenantSlugForJob(),
               employeeId: record.employeeId,
               periodStart: record.periodStart,
               periodEnd: record.periodEnd,

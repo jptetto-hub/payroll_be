@@ -206,6 +206,32 @@ export class UserController {
     }
   }
 
+  static async resetMfa(
+    req: Request<UserParams>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const result = await UserService.resetMfa(req.params.id, req.user);
+
+      await AuditLogService.log({
+        ...auditActor(req),
+        action: "UPDATE",
+        module: "USER_MFA",
+        entityId: result.id,
+        newData: { userId: result.id, mfaEnabled: false },
+      });
+
+      res.json({
+        success: true,
+        message: "User MFA reset successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async assignRoles(
     req: Request<UserParams>,
     res: Response,

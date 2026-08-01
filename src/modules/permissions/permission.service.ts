@@ -1,6 +1,8 @@
 import { PermissionEffect, Role } from "@prisma/client";
 import { readPrisma } from "../../config/prisma";
 import { CacheService } from "../../utils/cache";
+import { SettingsService } from "../settings/settings.service";
+import { isVendorOnlyPermission } from "../../shared/security/role-policy";
 
 export type ActionPermissionKey = string;
 
@@ -10,31 +12,15 @@ const ACTION_PERMISSION_CACHE_TTL = 60 * 5;
 const normalizePermissionMap = (keys: string[]) =>
   Object.fromEntries(keys.map((key) => [key, true])) as Record<string, boolean>;
 
+const applyModuleEntitlements = async (keys: string[]) => {
+  const setting = await SettingsService.getSystemSettingCached();
+
+  return setting.advancesEnabled === false
+    ? keys.filter((key) => !key.startsWith("advance."))
+    : keys;
+};
+
 export class PermissionService {
-  static async getLegacyModulePermissionsForUser(params: {
-    appUserId?: string | null;
-    legacyRole: Role;
-  }) {
-    const actionPermissions = await this.getActionPermissionsForUser(params);
-    const hasAny = (...keys: string[]) =>
-      keys.some((key) => actionPermissions[key] === true);
-
-    return {
-      DASHBOARD: hasAny("dashboard.view"),
-      EMPLOYEES: hasAny("employee.view"),
-      ATTENDANCE: hasAny("attendance.view_all", "attendance.view_own"),
-      SALARY_HISTORY: hasAny("salary.view"),
-      SALARY_CALCULATION: hasAny("salary.view", "payroll.generate"),
-      ADVANCES: hasAny("advance.view"),
-      PAYROLL: hasAny("payroll.view"),
-      PAYSLIPS: hasAny("payslip.view"),
-      LEDGER: hasAny("ledger.view"),
-      REPORTS: hasAny("report.view"),
-      AUDIT_LOGS: hasAny("audit.view"),
-      SETTINGS: hasAny("settings.manage"),
-    };
-  }
-
   static async getAllPermissionKeys() {
     const cacheKey = CacheService.buildKey(
       ACTION_PERMISSION_CACHE_PREFIX,
@@ -62,7 +48,19 @@ export class PermissionService {
     legacyRole: Role;
   }) {
     if (params.legacyRole === Role.SUPER_ADMIN) {
-      return normalizePermissionMap(await this.getAllPermissionKeys());
+      return normalizePermissionMap(
+        await applyModuleEntitlements(await this.getAllPermissionKeys()),
+      );
+    }
+
+    if (params.legacyRole === Role.ADMIN) {
+      return normalizePermissionMap(
+        await applyModuleEntitlements(
+          (await this.getAllPermissionKeys()).filter(
+            (key) => !isVendorOnlyPermission(key),
+          ),
+        ),
+      );
     }
 
     const cacheKey = CacheService.buildKey(
@@ -81,7 +79,9 @@ export class PermissionService {
       ? await this.getAssignedUserPermissionKeys(params.appUserId)
       : await this.getRolePermissionKeys(params.legacyRole);
 
-    const permissionMap = normalizePermissionMap(keys);
+    const permissionMap = normalizePermissionMap(
+      await applyModuleEntitlements(keys),
+    );
 
     void CacheService.set(cacheKey, permissionMap, ACTION_PERMISSION_CACHE_TTL);
 
@@ -138,7 +138,7 @@ export class PermissionService {
     });
 
     if (!appUser) {
-      return this.getRolePermissionKeys(Role.USER);
+      return this.getRolePermissionKeys(Role.EMPLOYEE_USER);
     }
 
     const keys = new Set<string>();

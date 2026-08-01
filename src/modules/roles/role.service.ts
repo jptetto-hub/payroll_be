@@ -2,6 +2,7 @@ import { Role } from "@prisma/client";
 import { RoleRepository } from "./role.repository";
 import { AppError } from "../../shared/utils/app-error";
 import { PermissionService } from "../permissions/permission.service";
+import { isVendorOnlyPermission } from "../../shared/security/role-policy";
 
 const ensureNoMissing = (requested: string[], found: string[], label: string) => {
   const missing = requested.filter((item) => !found.includes(item));
@@ -11,11 +12,17 @@ const ensureNoMissing = (requested: string[], found: string[], label: string) =>
   }
 };
 
-const normalizeRole = (role: any) =>
+const normalizeRole = (role: any, hideVendorPermissions = false) =>
   role
     ? {
         ...role,
-        permissions: role.permissions.map((item: any) => item.permission),
+        permissions: role.permissions
+          .map((item: any) => item.permission)
+          .filter(
+            (permission: any) =>
+              !hideVendorPermissions ||
+              !isVendorOnlyPermission(permission.key),
+          ),
       }
     : role;
 
@@ -23,36 +30,58 @@ type RoleActor = {
   role: Role;
 };
 
-const assertSuperAdmin = (actor: RoleActor) => {
-  if (actor.role !== Role.SUPER_ADMIN) {
-    throw new AppError("Only SUPER_ADMIN can manage roles and permissions", 403);
+const assertTenantRoleAdmin = (actor: RoleActor) => {
+  if (actor.role !== Role.SUPER_ADMIN && actor.role !== Role.ADMIN) {
+    throw new AppError("Only tenant administrators can manage roles and permissions", 403);
+  }
+};
+
+const assertNoVendorPermissions = (keys: string[], actor: RoleActor) => {
+  if (keys.some(isVendorOnlyPermission)) {
+    throw new AppError(
+      "Backup and company-control permissions cannot be assigned to tenant roles",
+      403,
+    );
+  }
+};
+
+const assertRoleViewer = (actor: RoleActor) => {
+  if (actor.role !== Role.SUPER_ADMIN && actor.role !== Role.ADMIN) {
+    throw new AppError("Only tenant administrators can view roles", 403);
   }
 };
 
 export class RoleService {
   static async list(query: any, actor: RoleActor) {
-    assertSuperAdmin(actor);
+    assertRoleViewer(actor);
 
     const roles = await RoleRepository.list({
       search: query.search,
       includeInactive: query.includeInactive === "true",
+      excludeSuperAdmin: true,
     });
 
-    return roles.map(normalizeRole);
+    return roles.map((role) =>
+      normalizeRole(role, true),
+    );
   }
 
   static async permissions(query: any, actor: RoleActor) {
-    assertSuperAdmin(actor);
+    assertTenantRoleAdmin(actor);
 
-    return RoleRepository.permissions({
+    const permissions = await RoleRepository.permissions({
       module: query.module,
       search: query.search,
     });
+
+    return permissions.filter(
+      (permission) => !isVendorOnlyPermission(permission.key),
+    );
   }
 
   static async getById(id: string, actor?: RoleActor) {
     if (actor) {
-      assertSuperAdmin(actor);
+      assertRoleViewer(actor);
     }
 
     const role = await RoleRepository.findById(id);
@@ -61,7 +90,15 @@ export class RoleService {
       throw new AppError("Role not found", 404);
     }
 
-    return normalizeRole(role);
+
+    if (actor && role.code === Role.SUPER_ADMIN) {
+      throw new AppError("Vendor Super Admin is not a tenant role", 403);
+    }
+
+    return normalizeRole(
+      role,
+      Boolean(actor),
+    );
   }
 
   static async create(
@@ -73,7 +110,14 @@ export class RoleService {
     },
     actor: RoleActor,
   ) {
-    assertSuperAdmin(actor);
+    assertTenantRoleAdmin(actor);
+
+    if (data.code === Role.SUPER_ADMIN) {
+      throw new AppError(
+        "Vendor Super Admins can be created only in the Admin Portal",
+        403,
+      );
+    }
 
     const existing = await RoleRepository.findByCode(data.code);
 
@@ -82,6 +126,7 @@ export class RoleService {
     }
 
     const permissionKeys = data.permissionKeys ?? [];
+    assertNoVendorPermissions(permissionKeys, actor);
     const permissions = permissionKeys.length
       ? await RoleRepository.permissionsByKeys(permissionKeys)
       : [];
@@ -107,7 +152,7 @@ export class RoleService {
 
     await PermissionService.clearActionPermissionCache();
 
-    return normalizeRole(role);
+    return normalizeRole(role, true);
   }
 
   static async update(
@@ -119,9 +164,9 @@ export class RoleService {
     },
     actor: RoleActor,
   ) {
-    assertSuperAdmin(actor);
+    assertTenantRoleAdmin(actor);
 
-    const existing = await this.getById(id);
+    const existing = await this.getById(id, actor);
 
     if (existing.isSystem && data.isActive === false) {
       throw new AppError("System roles cannot be deactivated", 400);
@@ -137,7 +182,7 @@ export class RoleService {
 
     await PermissionService.clearActionPermissionCache();
 
-    return normalizeRole(role);
+    return normalizeRole(role, true);
   }
 
   static async updatePermissions(
@@ -145,9 +190,17 @@ export class RoleService {
     permissionKeys: string[],
     actor: RoleActor,
   ) {
-    assertSuperAdmin(actor);
+    assertTenantRoleAdmin(actor);
 
-    const existing = await this.getById(id);
+    const existingRaw = await RoleRepository.findById(id);
+    if (!existingRaw) {
+      throw new AppError("Role not found", 404);
+    }
+    if (existingRaw.code === Role.SUPER_ADMIN) {
+      throw new AppError("Vendor Super Admin is not a tenant role", 403);
+    }
+
+    assertNoVendorPermissions(permissionKeys, actor);
     const uniquePermissionKeys = [...new Set(permissionKeys)];
     const permissions = await RoleRepository.permissionsByKeys(uniquePermissionKeys);
 
@@ -157,17 +210,6 @@ export class RoleService {
       "Permission",
     );
 
-    if (existing.code === "SUPER_ADMIN") {
-      const allPermissions = await PermissionService.getAllPermissionKeys();
-      const missing = allPermissions.filter(
-        (permission) => !uniquePermissionKeys.includes(permission),
-      );
-
-      if (missing.length > 0) {
-        throw new AppError("SUPER_ADMIN must keep all permissions", 400);
-      }
-    }
-
     const role = await RoleRepository.replacePermissions(
       id,
       permissions.map((permission) => permission.id),
@@ -175,6 +217,6 @@ export class RoleService {
 
     await PermissionService.clearActionPermissionCache();
 
-    return normalizeRole(role);
+    return normalizeRole(role, true);
   }
 }

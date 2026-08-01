@@ -32,3 +32,14 @@ export const sensitiveActionRateLimiter = rateLimit({
     message: "Too many sensitive actions. Please slow down.",
   },
 });
+
+export const integrationWebhookRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: Number(process.env.INTEGRATION_WEBHOOK_RATE_LIMIT_MAX || 120),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Integration request limit exceeded. Retry with backoff.",
+  },
+});

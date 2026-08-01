@@ -12,12 +12,15 @@ import {
   buildPaginationMeta,
   getPagination,
 } from "../../shared/utils/pagination.util";
-import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
+import { assertEmployeeInScope, resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
 import { assertAdvanceCycleNotLocked } from "../../shared/payroll/payroll-lock.util";
 import { CacheService } from "../../utils/cache";
 import { getBusinessDate } from "../../shared/time/business-date.util";
 import { SalaryCalculationService } from "../salary-calculation/salary-calculation.service";
 import { AppError } from "../../shared/utils/app-error";
+import {
+  isSelfServiceRole,
+} from "../../shared/security/role-policy";
 
 const parseDateOnly = (value: string) => {
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -212,25 +215,30 @@ const ensureAccessToEmployee = (
   targetEmployeeRole: Role,
   currentUserRole: Role,
 ) => {
-  if (currentUserRole === Role.ADMIN && targetEmployeeRole !== Role.USER) {
-    throw new Error("ADMIN can access advances only for USER employees");
+  if (
+    !isSelfServiceRole(currentUserRole) &&
+    targetEmployeeRole === Role.SUPER_ADMIN
+  ) {
+    throw new AppError("Vendor identities cannot receive company advances", 403);
   }
 };
 
 type AdvanceAuthUser = {
   id: string;
   role: Role;
+  accessScopes?: Array<any>;
 };
 
-const ensureWriteAccessToEmployee = (
+const ensureWriteAccessToEmployee = async (
   employee: { id: string; role: Role },
   authUser: AdvanceAuthUser,
 ) => {
-  if (authUser.role === Role.USER && employee.id !== authUser.id) {
+  if (isSelfServiceRole(authUser.role) && employee.id !== authUser.id) {
     throw new AppError("You can manage only your own advances", 403);
   }
 
   ensureAccessToEmployee(employee.role, authUser.role);
+  await assertEmployeeInScope(authUser, employee.id);
 };
 
 const ensureSalaryAvailableForAdvanceCycle = async (params: {
@@ -409,7 +417,7 @@ export class AdvanceService {
       throw new Error("Employee not found");
     }
 
-    ensureWriteAccessToEmployee(employee, authUser);
+    await ensureWriteAccessToEmployee(employee, authUser);
 
     if (employee.advanceDeductionMode === AdvanceDeductionMode.MANUAL) {
       throw new Error(
@@ -633,7 +641,7 @@ export class AdvanceService {
       throw new Error("Cannot create advance for inactive employee");
     }
 
-    ensureWriteAccessToEmployee(employee, authUser);
+    await ensureWriteAccessToEmployee(employee, authUser);
 
     const advanceDate = parseDateOnly(data.date);
 
@@ -837,21 +845,17 @@ export class AdvanceService {
     let employeeWhere: Prisma.EmployeeWhereInput | undefined;
 
     if (requestedEmployeeIds.length > 0) {
-      if (authUser.role === Role.USER) {
+      if (isSelfServiceRole(authUser.role)) {
         if (requestedEmployeeIds.some((employeeId) => employeeId !== authUser.id)) {
           throw new AppError("You can access only your own advances", 403);
         }
 
         directEmployeeId = authUser.id;
         employeeWhere = { id: authUser.id };
-      } else if (authUser.role === Role.ADMIN) {
-        employeeWhere = {
-          id: { in: requestedEmployeeIds },
-          role: Role.USER,
-        };
       } else {
+        const scoped = resolveEmployeeScope({ authUser });
         employeeWhere = {
-          id: { in: requestedEmployeeIds },
+          AND: [scoped.employeeWhere, { id: { in: requestedEmployeeIds } }],
         };
       }
     } else {
@@ -931,16 +935,17 @@ export class AdvanceService {
     let employeeWhere: Prisma.EmployeeWhereInput | undefined;
 
     if (requestedEmployeeIds.length > 0) {
-      if (authUser.role === Role.USER) {
+      if (isSelfServiceRole(authUser.role)) {
         if (requestedEmployeeIds.some((employeeId) => employeeId !== authUser.id)) {
           throw new AppError("You can access only your own deductions", 403);
         }
         directEmployeeId = authUser.id;
         employeeWhere = { id: authUser.id };
-      } else if (authUser.role === Role.ADMIN) {
-        employeeWhere = { id: { in: requestedEmployeeIds }, role: Role.USER };
       } else {
-        employeeWhere = { id: { in: requestedEmployeeIds } };
+        const scoped = resolveEmployeeScope({ authUser });
+        employeeWhere = {
+          AND: [scoped.employeeWhere, { id: { in: requestedEmployeeIds } }],
+        };
       }
     } else {
       const scoped = resolveEmployeeScope({
@@ -1035,13 +1040,14 @@ export class AdvanceService {
     }
 
     if (
-      currentUser.role === Role.USER &&
+      isSelfServiceRole(currentUser.role) &&
       advance.employeeId !== currentUser.id
     ) {
       throw new AppError("You can view only your own advance", 403);
     }
 
     ensureAccessToEmployee(advance.employee.role, currentUser.role);
+    await assertEmployeeInScope(currentUser, advance.employeeId);
 
     return advance;
   }
@@ -1051,7 +1057,7 @@ export class AdvanceService {
     currentUser: { id: string; role: Role },
     query: any,
   ) {
-    if (currentUser.role === Role.USER && employeeId !== currentUser.id) {
+    if (isSelfServiceRole(currentUser.role) && employeeId !== currentUser.id) {
       throw new AppError("You can view only your own advances", 403);
     }
 
@@ -1062,6 +1068,7 @@ export class AdvanceService {
     }
 
     ensureAccessToEmployee(employee.role, currentUser.role);
+    await assertEmployeeInScope(currentUser, employeeId);
 
     const { page, limit, skip, take } = getPagination(query);
     const dateRange = parseDateRange(query);
@@ -1112,7 +1119,7 @@ export class AdvanceService {
     cycleEndDateValue: string,
     currentUser: { id: string; role: Role },
   ) {
-    if (currentUser.role === Role.USER && employeeId !== currentUser.id) {
+    if (isSelfServiceRole(currentUser.role) && employeeId !== currentUser.id) {
       throw new AppError("You can view only your own advances", 403);
     }
 
@@ -1123,6 +1130,7 @@ export class AdvanceService {
     }
 
     ensureAccessToEmployee(employee.role, currentUser.role);
+    await assertEmployeeInScope(currentUser, employeeId);
 
     const cycleStartDate = parseDateOnly(cycleStartDateValue);
     const cycleEndDate = parseDateOnly(cycleEndDateValue);
@@ -1163,7 +1171,7 @@ export class AdvanceService {
     periodEndValue: string,
     currentUser: { id: string; role: Role },
   ) {
-    if (currentUser.role === Role.USER && employeeId !== currentUser.id) {
+    if (isSelfServiceRole(currentUser.role) && employeeId !== currentUser.id) {
       throw new AppError("You can view only your own advance deductions", 403);
     }
 
@@ -1174,6 +1182,7 @@ export class AdvanceService {
     }
 
     ensureAccessToEmployee(employee.role, currentUser.role);
+    await assertEmployeeInScope(currentUser, employeeId);
 
     const periodStart = parseDateOnly(periodStartValue);
     const periodEnd = parseDateOnly(periodEndValue);
@@ -1349,7 +1358,7 @@ export class AdvanceService {
       throw new Error("Employee not found");
     }
 
-    ensureWriteAccessToEmployee(employee, authUser);
+    await ensureWriteAccessToEmployee(employee, authUser);
 
     if (employee.advanceDeductionMode !== AdvanceDeductionMode.MANUAL) {
       throw new Error("Manual advance deduction is allowed only for employees in manual deduction mode");
@@ -1547,7 +1556,7 @@ export class AdvanceService {
       throw new Error("Manual advance deduction not found");
     }
 
-    ensureWriteAccessToEmployee(manualDeduction.employee, authUser);
+    await ensureWriteAccessToEmployee(manualDeduction.employee, authUser);
 
     if (manualDeduction.lockedByPayrollId) {
       throw new Error("Manual deduction is already locked by generated payroll");
@@ -1578,7 +1587,7 @@ export class AdvanceService {
       throw new Error("Advance not found");
     }
 
-    ensureWriteAccessToEmployee(advance.employee, authUser);
+    await ensureWriteAccessToEmployee(advance.employee, authUser);
 
     if (advance.isSettled) {
       throw new Error("Settled advance cannot be updated");
@@ -1691,8 +1700,11 @@ export class AdvanceService {
     authUser: AdvanceAuthUser,
     reason: string,
   ) {
-    if (authUser.role !== Role.SUPER_ADMIN) {
-      throw new Error("Only SUPER_ADMIN can delete advance");
+    if (
+      authUser.role !== Role.SUPER_ADMIN &&
+      authUser.role !== Role.ADMIN
+    ) {
+      throw new AppError("Only tenant administrators can delete advances", 403);
     }
 
     if (!reason || reason.trim().length < 5) {
@@ -1738,7 +1750,7 @@ export class AdvanceService {
       throw new Error("Advance not found");
     }
 
-    ensureWriteAccessToEmployee(advance.employee, authUser);
+    await ensureWriteAccessToEmployee(advance.employee, authUser);
 
     const updated = await AdvanceRepository.updateApproval(id, {
       approvalStatus: ApprovalStatus.APPROVED,
@@ -1847,7 +1859,7 @@ export class AdvanceService {
       throw new Error("Advance not found");
     }
 
-    ensureWriteAccessToEmployee(advance.employee, authUser);
+    await ensureWriteAccessToEmployee(advance.employee, authUser);
 
     if (advance.lockedByPayrollId) {
       throw new Error("Payroll-locked advance cannot be rejected");

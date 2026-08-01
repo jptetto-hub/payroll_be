@@ -39,6 +39,13 @@ router.get(
 );
 
 router.get(
+  "/my/range",
+  requireActionPermission("attendance.view_own"),
+  validate(rangeQuerySchema),
+  AttendanceController.listMyRange,
+);
+
+router.get(
   "/employee/:employeeId",
   requireActionPermission("attendance.view_all"),
   AttendanceController.listByEmployee,

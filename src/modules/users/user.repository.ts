@@ -1,4 +1,4 @@
-import { Prisma, UserStatus } from "@prisma/client";
+import { Prisma, Role, UserStatus } from "@prisma/client";
 import { prisma, readPrisma } from "../../config/prisma";
 
 const userSelect = {
@@ -9,6 +9,7 @@ const userSelect = {
   phone: true,
   status: true,
   legacyRole: true,
+  mfaEnabled: true,
   lastLoginAt: true,
   lastPasswordChangeAt: true,
   createdAt: true,
@@ -56,6 +57,7 @@ export class UserRepository {
     status?: UserStatus;
     roleCode?: string;
     employeeId?: string;
+    excludeSuperAdmin?: boolean;
     skip: number;
     take: number;
   }) {
@@ -63,6 +65,12 @@ export class UserRepository {
     const where: Prisma.AppUserWhereInput = {
       ...(params.status && { status: params.status }),
       ...(params.employeeId && { employeeId: params.employeeId }),
+      ...(params.excludeSuperAdmin && {
+        AND: [
+          { legacyRole: { not: "SUPER_ADMIN" } },
+          { roles: { none: { role: { code: "SUPER_ADMIN" } } } },
+        ],
+      }),
       ...(params.roleCode && {
         roles: {
           some: {
@@ -112,6 +120,13 @@ export class UserRepository {
     });
   }
 
+  static findByEmployeeId(employeeId: string) {
+    return readPrisma.appUser.findFirst({
+      where: { employeeId },
+      select: { id: true, name: true, phone: true },
+    });
+  }
+
   static findEmployee(employeeId: string) {
     return prisma.employee.findUnique({
       where: { id: employeeId },
@@ -141,13 +156,36 @@ export class UserRepository {
     });
   }
 
+  static resetMfa(id: string) {
+    return prisma.appUser.update({
+      where: { id },
+      data: {
+        mfaEnabled: false,
+        mfaSecretEncrypted: null,
+        mfaPendingSecretEncrypted: null,
+        mfaPendingExpiresAt: null,
+      },
+      select: userSelect,
+    });
+  }
+
   static rolesByCodes(codes: string[]) {
     return prisma.roleDefinition.findMany({
       where: {
         code: { in: codes },
         isActive: true,
       },
-      select: { id: true, code: true },
+      select: {
+        id: true,
+        code: true,
+        permissions: {
+          select: {
+            permission: {
+              select: { key: true },
+            },
+          },
+        },
+      },
     });
   }
 
@@ -166,6 +204,25 @@ export class UserRepository {
         skipDuplicates: true,
       }),
     ]);
+
+    return this.findById(userId);
+  }
+
+  static async syncLegacyRoleToEmployee(userId: string, role: Role) {
+    await prisma.$transaction(async (tx) => {
+      const user = await tx.appUser.update({
+        where: { id: userId },
+        data: { legacyRole: role },
+        select: { employeeId: true },
+      });
+
+      if (user.employeeId) {
+        await tx.employee.update({
+          where: { id: user.employeeId },
+          data: { role },
+        });
+      }
+    });
 
     return this.findById(userId);
   }

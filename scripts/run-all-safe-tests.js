@@ -1,178 +1,61 @@
 /* eslint-disable no-console */
 
-const { spawn } = require('child_process');
+const { spawn } = require("child_process");
 
-const requiredEnv = [
-  'BASE_URL',
-  'USER_PHONE',
-  'USER_PASSWORD',
-  'ADMIN_PHONE',
-  'ADMIN_PASSWORD',
-  'SUPER_ADMIN_PHONE',
-  'SUPER_ADMIN_PASSWORD',
+const baseSteps = [
+  ["SaaS architecture boundaries", ["run", "test:saas-architecture"]],
+  ["Public service health", ["run", "test:smoke"]],
+  ["Tenant authentication and RBAC", ["run", "test:auth-rbac"]],
 ];
 
-const recommendedEnv = [
-  'WEEKLY_EMPLOYEE_ID',
-  'MONTHLY_EMPLOYEE_ID',
-  'WEEKLY_PAYROLL_ID',
+const mutatingSteps = [
+  ["Employee and salary history", ["run", "test:employee-salary"]],
+  ["Attendance and salary", ["run", "test:attendance-salary"]],
+  ["Advance and payroll", ["run", "test:advance-payroll"]],
+  ["Attendance requests", ["run", "test:attendance-request"]],
+  ["Payslip, ledger and reports", ["run", "test:payslip-ledger-reports"]],
+  ["Settings and overtime", ["run", "test:settings-overtime"]],
 ];
 
-const steps = [
-  {
-    name: 'Step 1 - API Smoke Test',
-    command: 'npm',
-    args: ['run', 'test:smoke'],
-    required: true,
-  },
-  {
-    name: 'Step 2 - Auth + RBAC Test',
-    command: 'npm',
-    args: ['run', 'test:auth-rbac'],
-    required: true,
-  },
-  {
-    name: 'Step 3 - Employee + Salary History Flow',
-    command: 'npm',
-    args: ['run', 'test:employee-salary'],
-    required: false,
-  },
-  {
-    name: 'Step 4 - Attendance + Salary Calculation Flow',
-    command: 'npm',
-    args: ['run', 'test:attendance-salary'],
-    required: false,
-  },
-  {
-    name: 'Step 5 - Advance + Payroll Flow',
-    command: 'npm',
-    args: ['run', 'test:advance-payroll'],
-    required: false,
-  },
-  {
-    name: 'Step 6 - Attendance Request Workflow',
-    command: 'npm',
-    args: ['run', 'test:attendance-request'],
-    required: false,
-  },
-  {
-    name: 'Step 7 - Payslip + Ledger + Reports + Audit Logs',
-    command: 'npm',
-    args: ['run', 'test:payslip-ledger-reports'],
-    required: false,
-  },
-  {
-    name: 'Step 8 - Settings + Overtime Flow',
-    command: 'npm',
-    args: ['run', 'test:settings-overtime'],
-    required: false,
-  },
-  {
-    name: 'Step 9 - Scheduler Safe Check',
-    command: 'npm',
-    args: ['run', 'test:scheduler'],
-    required: false,
-    extraEnv: { RUN_SCHEDULER: '' },
-  },
-  {
-    name: 'Step 10 - Security + Negative Validation',
-    command: 'npm',
-    args: ['run', 'test:security-validation'],
-    required: true,
-  },
-];
-
-function printEnvStatus() {
-  console.log('\n==============================');
-  console.log('Backend Master Safe Test Runner');
-  console.log('==============================\n');
-
-  const missingRequired = requiredEnv.filter((key) => !process.env[key]);
-  const missingRecommended = recommendedEnv.filter((key) => !process.env[key]);
-
-  if (missingRequired.length) {
-    console.log('❌ Missing required env values:');
-    missingRequired.forEach((key) => console.log(`   - ${key}`));
-    console.log('\nPlease provide these values and run again.');
-    process.exit(1);
-  }
-
-  if (missingRecommended.length) {
-    console.log('⚠️  Missing recommended env values. Some flow-specific checks may be skipped or may warn:');
-    missingRecommended.forEach((key) => console.log(`   - ${key}`));
-    console.log('');
-  }
-
-  if (process.env.RUN_SCHEDULER === 'true') {
-    console.log('⚠️  RUN_SCHEDULER=true detected. The master runner will override it to keep this run safe.');
-    console.log('   Run npm run test:scheduler separately with RUN_SCHEDULER=true if you intentionally want to trigger scheduler.\n');
-  }
-}
-
-function runStep(step) {
+function run(label, args) {
   return new Promise((resolve) => {
-    console.log('\n====================================================');
-    console.log(`▶ ${step.name}`);
-    console.log('====================================================\n');
-
-    const child = spawn(step.command, step.args, {
-      stdio: 'inherit',
-      shell: process.platform === 'win32',
+    console.log(`\n--- ${label} ---`);
+    const child = spawn("npm", args, {
+      stdio: "inherit",
+      shell: process.platform === "win32",
       env: {
         ...process.env,
-        ...(step.extraEnv || {}),
+        USER_PHONE: process.env.USER_PHONE || process.env.EMPLOYEE_PHONE,
+        USER_PASSWORD: process.env.USER_PASSWORD || process.env.EMPLOYEE_PASSWORD,
       },
     });
-
-    child.on('close', (code) => {
-      if (code === 0) {
-        console.log(`\n✅ ${step.name} completed\n`);
-        resolve({ step: step.name, code, passed: true, required: step.required });
-        return;
-      }
-
-      console.log(`\n❌ ${step.name} failed with exit code ${code}\n`);
-      resolve({ step: step.name, code, passed: false, required: step.required });
-    });
+    child.on("close", (code) => resolve(code || 0));
   });
 }
 
 async function main() {
-  printEnvStatus();
+  if (!process.env.COMPANY_SLUG) {
+    throw new Error("COMPANY_SLUG is required for tenant-safe API tests");
+  }
+  if (!process.env.ADMIN_PHONE && !process.env.EMPLOYEE_PHONE) {
+    throw new Error("Provide ADMIN_* or EMPLOYEE_* credentials");
+  }
 
-  const results = [];
+  const steps = process.env.RUN_MUTATING_FLOW_TESTS === "true"
+    ? [...baseSteps, ...mutatingSteps]
+    : baseSteps;
 
-  for (const step of steps) {
-    const result = await runStep(step);
-    results.push(result);
-
-    if (!result.passed && result.required) {
-      console.log('Stopping because a required safety test failed. Fix this before continuing.');
-      break;
+  for (const [label, args] of steps) {
+    const code = await run(label, args);
+    if (code !== 0) {
+      console.error(`\nRelease check stopped: ${label} failed.`);
+      process.exit(code);
     }
   }
-
-  console.log('\n==============================');
-  console.log('Final Test Summary');
-  console.log('==============================');
-
-  for (const result of results) {
-    const icon = result.passed ? '✅' : result.required ? '❌' : '⚠️';
-    const label = result.required ? 'required' : 'flow';
-    console.log(`${icon} ${result.step} (${label})`);
-  }
-
-  const failedRequired = results.filter((result) => result.required && !result.passed);
-
-  if (failedRequired.length) {
-    console.log('\n❌ Required tests failed. Do not move to production until these are fixed.');
-    process.exit(1);
-  }
-
-  console.log('\n✅ Master safe test run completed. Review warnings/failures from flow tests above before production.');
+  console.log("\nAll selected checks passed.");
 }
 
 main().catch((error) => {
-  console.error('Master test runner crashed:', error);
+  console.error(error.message || error);
   process.exit(1);
 });

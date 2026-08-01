@@ -1,21 +1,31 @@
 import { randomUUID } from "crypto";
 import type { Request, Response } from "express";
 import jwt from "jsonwebtoken";
-import { Role } from "@prisma/client";
+import { AuditActorType, Role } from "@prisma/client";
 import { env } from "../../config/env";
 import { redis } from "../../config/redis";
 import { readPrisma } from "../../config/prisma";
+import { getTenantContext } from "../../config/tenant-context";
+import { prisma } from "../../config/prisma";
+import { getCurrentAuditMeta } from "../../shared/audit/audit-context";
 
 type SessionTokenPayload = {
   id: string;
   employeeId?: string | null;
   appUserId?: string | null;
+  platformUserId?: string | null;
+  supportSessionId?: string | null;
+  supportSessionExpiresAt?: string | null;
+  vendorName?: string | null;
+  mfaVerified?: boolean;
   phone: string;
   email?: string | null;
   role: Role;
+  companySlug?: string;
 };
 
-const sessionKey = (sessionId: string) => `auth:session:${sessionId}`;
+const sessionKey = (sessionId: string, companySlug?: string) =>
+  `auth:session:${companySlug || getTenantContext()?.slug || "default"}:${sessionId}`;
 const SESSION_REDIS_TIMEOUT_MS = Number(
   process.env.SESSION_REDIS_TIMEOUT_MS || 500,
 );
@@ -80,12 +90,33 @@ export class AuthSessionService {
 
     await withRedisTimeout(
       redis.set(
-        sessionKey(sessionId),
+        sessionKey(sessionId, payload.companySlug),
         payload.id,
         "EX",
         env.authIdleTimeoutSeconds,
       ),
     );
+
+    const auditMeta = getCurrentAuditMeta();
+    try {
+      await prisma.authSessionRecord.create({
+        data: {
+          id: sessionId,
+          appUserId: payload.appUserId || null,
+          externalActorId: payload.platformUserId || null,
+          actorType: payload.platformUserId
+            ? AuditActorType.VENDOR_SUPPORT
+            : AuditActorType.TENANT_USER,
+          ipAddress: auditMeta?.ipAddress || null,
+          userAgent: auditMeta?.userAgent || null,
+          deviceInfo: auditMeta?.deviceInfo || null,
+          expiresAt: new Date(Date.now() + env.authIdleTimeoutSeconds * 1000),
+        },
+      });
+    } catch (error) {
+      await withRedisTimeout(redis.del(sessionKey(sessionId, payload.companySlug)));
+      throw error;
+    }
 
     return { sessionId, token };
   }
@@ -117,9 +148,14 @@ export class AuthSessionService {
   }
 
   static async isActive(sessionId: string, employeeId: string) {
-    return (
-      (await withRedisTimeout(redis.get(sessionKey(sessionId)))) === employeeId
-    );
+    const redisActive =
+      (await withRedisTimeout(redis.get(sessionKey(sessionId)))) === employeeId;
+    if (!redisActive) return false;
+    const record = await readPrisma.authSessionRecord.findFirst({
+      where: { id: sessionId, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    return Boolean(record);
   }
 
   static async renew(
@@ -137,12 +173,23 @@ export class AuthSessionService {
     await withRedisTimeout(
       redis.expire(sessionKey(sessionId), env.authIdleTimeoutSeconds),
     );
+    await prisma.authSessionRecord.updateMany({
+      where: { id: sessionId, revokedAt: null },
+      data: {
+        lastSeenAt: new Date(),
+        expiresAt: new Date(Date.now() + env.authIdleTimeoutSeconds * 1000),
+      },
+    });
     return true;
   }
 
   static async revoke(sessionId?: string) {
     if (sessionId) {
       await withRedisTimeout(redis.del(sessionKey(sessionId)));
+      await prisma.authSessionRecord.updateMany({
+        where: { id: sessionId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
     }
   }
 
@@ -163,6 +210,58 @@ export class AuthSessionService {
         id: true,
       },
     });
+  }
+
+  static listForUser(appUserId: string) {
+    return readPrisma.authSessionRecord.findMany({
+      where: { appUserId, revokedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { lastSeenAt: "desc" },
+      select: {
+        id: true,
+        ipAddress: true,
+        deviceInfo: true,
+        userAgent: true,
+        lastSeenAt: true,
+        expiresAt: true,
+        createdAt: true,
+      },
+    });
+  }
+
+  static async revokeForUser(appUserId: string, sessionId: string) {
+    const record = await prisma.authSessionRecord.findFirst({
+      where: { id: sessionId, appUserId, revokedAt: null },
+      select: { id: true },
+    });
+    if (!record) return false;
+    await this.revoke(record.id);
+    return true;
+  }
+
+  static async revokeAllForUser(appUserId: string) {
+    const sessions = await prisma.authSessionRecord.findMany({
+      where: { appUserId, revokedAt: null },
+      select: { id: true },
+    });
+
+    await Promise.all(sessions.map(({ id }) => this.revoke(id)));
+    return sessions.length;
+  }
+
+  static async revokeAllUnenrolledUsers() {
+    const sessions = await prisma.authSessionRecord.findMany({
+      where: {
+        revokedAt: null,
+        appUser: {
+          status: "ACTIVE",
+          mfaEnabled: false,
+        },
+      },
+      select: { id: true },
+    });
+
+    await Promise.all(sessions.map(({ id }) => this.revoke(id)));
+    return sessions.length;
   }
 
   static setCookie(res: Response, token: string) {

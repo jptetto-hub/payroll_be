@@ -11,14 +11,18 @@ export const getValidTimezone = (value: string | undefined, fallback: string) =>
 
 export const APP_TIMEZONE = getValidTimezone(process.env.APP_TIMEZONE, "UTC");
 
-let organizationTimezone = APP_TIMEZONE;
+const organizationTimezones = new Map<string, string>();
+const currentScope = (scope?: string) => scope || getTenantContext()?.slug || "default";
 
-export const getOrganizationTimezone = () => organizationTimezone;
+export const getOrganizationTimezone = (scope?: string) =>
+  organizationTimezones.get(currentScope(scope)) || APP_TIMEZONE;
 
-export const setOrganizationTimezone = (timezone: string | undefined) => {
-  organizationTimezone = getValidTimezone(timezone, APP_TIMEZONE);
-  return organizationTimezone;
+export const setOrganizationTimezone = (timezone: string | undefined, scope?: string) => {
+  const applied = getValidTimezone(timezone, APP_TIMEZONE);
+  organizationTimezones.set(currentScope(scope), applied);
+  return applied;
 };
 
 export const getConfiguredTimezone = (value: string | undefined) =>
   getValidTimezone(value, getOrganizationTimezone());
+import { getTenantContext } from "./tenant-context";

@@ -5,10 +5,11 @@ import { PayslipService } from "../modules/payslips/payslip.service";
 import { redisConnection } from "./payrollScheduler.queue";
 import { logger } from "../config/logger";
 import { Sentry } from "../config/sentry";
+import { runJobWithTenant } from "./job-tenant";
 
 export const payslipWorker = new Worker(
   "payslip-generation",
-  async (job) => {
+  async (job) => runJobWithTenant(job.data.tenantSlug, async () => {
     const { payrollId } = job.data;
 
     try {
@@ -34,7 +35,7 @@ export const payslipWorker = new Worker(
 
       throw error;
     }
-  },
+  }),
   {
     connection: redisConnection,
     concurrency: Number(process.env.PAYSLIP_WORKER_CONCURRENCY || 1),

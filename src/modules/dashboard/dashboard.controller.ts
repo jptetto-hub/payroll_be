@@ -44,8 +44,11 @@ export class DashboardController {
     next: NextFunction,
   ) {
     try {
-      if (req.user.role !== Role.SUPER_ADMIN) {
-        throw new AppError("Only SUPER_ADMIN can refresh dashboard summary", 403);
+      if (
+        req.user.role !== Role.SUPER_ADMIN &&
+        req.user.role !== Role.ADMIN
+      ) {
+        throw new AppError("Only tenant administrators can refresh dashboard summary", 403);
       }
 
       const range = parseDashboardSummaryRange(req.body);

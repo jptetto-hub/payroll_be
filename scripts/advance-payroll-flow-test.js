@@ -1,11 +1,11 @@
 /* eslint-disable no-console */
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:5000";
+const COMPANY_SLUG = process.env.COMPANY_SLUG;
+const TEST_OTP = process.env.TEST_OTP || process.env.ADMIN_OTP;
 
 const ADMIN_PHONE = process.env.ADMIN_PHONE;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const SUPER_ADMIN_PHONE = process.env.SUPER_ADMIN_PHONE;
-const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD;
 
 const WEEKLY_EMPLOYEE_ID = process.env.WEEKLY_EMPLOYEE_ID;
 const WEEKLY_PERIOD_START = process.env.WEEKLY_PERIOD_START || "2026-04-27";
@@ -108,7 +108,7 @@ async function login(label, phone, password) {
   }
 
   const res = await request("POST", "/api/auth/login", {
-    body: { phone, password },
+    body: { companySlug: COMPANY_SLUG, phone, password, ...(TEST_OTP ? { otp: TEST_OTP } : {}) },
   });
 
   const token = extractToken(res.data);
@@ -317,42 +317,32 @@ async function testPayrollLock(token) {
   }
 }
 
-async function testRecalculate(superAdminToken, adminToken, payrollId) {
+async function testRecalculate(adminToken, payrollId) {
   if (!payrollId) return;
-
-  if (adminToken) {
-    const adminRes = await request("POST", `/api/payroll/${payrollId}/recalculate`, {
-      token: adminToken,
-      body: { reason: "Testing admin block" },
-    });
-    if (adminRes.status === 401 || adminRes.status === 403) pass("ADMIN is blocked from payroll recalculation");
-    else warn("ADMIN recalculation block returned unexpected status", { status: adminRes.status, data: adminRes.data });
-  }
-
-  if (!superAdminToken) {
-    warn("SUPER_ADMIN token missing, recalculation success test skipped");
+  if (!adminToken) {
+    warn("Company ADMIN token missing, recalculation test skipped");
     return;
   }
 
   const res = await request("POST", `/api/payroll/${payrollId}/recalculate`, {
-    token: superAdminToken,
+    token: adminToken,
     body: { reason: "Testing payroll recalculation flow" },
   });
 
   if (res.ok) {
-    pass("SUPER_ADMIN payroll recalculation works");
+    pass("Company ADMIN payroll recalculation works");
     const newPayrollId = res.data?.data?.newPayroll?.id || res.data?.data?.payroll?.id || res.data?.data?.id;
     if (newPayrollId && newPayrollId !== payrollId) pass(`Recalculation returned new payroll/version: ${newPayrollId}`);
     else warn("Recalculation worked but new payroll/version id was not clear", res.data);
   } else {
-    warn("SUPER_ADMIN payroll recalculation failed. This may be expected if payroll cannot be recalculated with current data.", { status: res.status, data: res.data });
+    warn("Company ADMIN payroll recalculation failed. This may be expected if payroll cannot be recalculated with current data.", { status: res.status, data: res.data });
   }
 }
 
-async function testAuditLogs(superAdminToken) {
-  if (!superAdminToken) return;
-  const res = await request("GET", "/api/audit-logs?page=1&limit=20", { token: superAdminToken });
-  if (res.ok) pass("Audit logs list works for SUPER_ADMIN");
+async function testAuditLogs(adminToken) {
+  if (!adminToken) return;
+  const res = await request("GET", "/api/audit-logs?page=1&limit=20", { token: adminToken });
+  if (res.ok) pass("Audit logs list works for company ADMIN");
   else warn("Audit logs list failed or is restricted", { status: res.status, data: res.data });
 }
 
@@ -366,12 +356,11 @@ async function main() {
     process.exit(1);
   }
 
-  const superAdminToken = await login("SUPER_ADMIN", SUPER_ADMIN_PHONE, SUPER_ADMIN_PASSWORD);
   const adminToken = await login("ADMIN", ADMIN_PHONE, ADMIN_PASSWORD);
-  const actorToken = superAdminToken || adminToken;
+  const actorToken = adminToken;
 
   if (!actorToken) {
-    fail("No ADMIN/SUPER_ADMIN token available. Cannot continue.");
+    fail("No company ADMIN token available. Cannot continue.");
     process.exit(1);
   }
 
@@ -383,8 +372,8 @@ async function main() {
   await testPayslip(actorToken, payrollId);
   await testLedger(actorToken, payrollId);
   await testPayrollLock(actorToken);
-  await testRecalculate(superAdminToken, adminToken, payrollId);
-  await testAuditLogs(superAdminToken);
+  await testRecalculate(adminToken, payrollId);
+  await testAuditLogs(adminToken);
 
   console.log("\n--- Step 5 Summary ---");
   console.log(`Passed: ${passed}`);

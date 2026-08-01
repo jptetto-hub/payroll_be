@@ -24,13 +24,25 @@ R2_BUCKET=${R2_BUCKET:-payroll-db-backups}
 R2_REGION=${R2_REGION:-$(get_env_value R2_REGION)}
 R2_REGION=${R2_REGION:-auto}
 R2_ENDPOINT_URL=${R2_ENDPOINT_URL:-$(get_env_value R2_ENDPOINT_URL)}
+R2_TENANT_SLUG=${R2_TENANT_SLUG:-$(get_env_value TENANT_SLUG)}
+R2_BACKUP_ENCRYPTION_KEY=${R2_BACKUP_ENCRYPTION_KEY:-$(get_env_value R2_BACKUP_ENCRYPTION_KEY)}
 
 if [ -z "${1:-}" ]; then
-  echo "Usage: CONFIRM_DB_RESTORE=RESTORE_DATABASE npm run db:restore:r2 -- daily/payroll_YYYY-MM-DD_HH-mm-ss.sql.gz"
+  echo "Usage: CONFIRM_DB_RESTORE=RESTORE_DATABASE npm run db:restore:r2 -- companies/company-slug/daily/payroll_YYYY-MM-DD_HH-mm-ss.sql.gz"
   exit 1
 fi
 
 OBJECT_KEY=$1
+
+if [[ ! "${R2_TENANT_SLUG:-}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+  echo "R2_TENANT_SLUG is required and must be a lowercase company slug"
+  exit 1
+fi
+
+if [[ "$OBJECT_KEY" != "companies/${R2_TENANT_SLUG}/"* ]]; then
+  echo "R2 restore blocked: object key does not belong to tenant ${R2_TENANT_SLUG}"
+  exit 1
+fi
 
 if [ "${CONFIRM_DB_RESTORE:-}" != "RESTORE_DATABASE" ]; then
   echo "R2 restore blocked: set CONFIRM_DB_RESTORE=RESTORE_DATABASE"
@@ -72,7 +84,9 @@ assert_r2_configuration "$R2_ACCOUNT_ID" "$R2_ENDPOINT_URL"
 DATABASE_OPERATION_URL=$(get_database_admin_url)
 DATABASE_TARGET=$(describe_database_target "$DATABASE_OPERATION_URL")
 TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/payroll-r2-restore.XXXXXX")
+DOWNLOADED_FILE="$TEMP_DIR/restore.download"
 BACKUP_FILE="$TEMP_DIR/restore.sql.gz"
+CHECKSUM_FILE="$TEMP_DIR/restore.sha256"
 
 cleanup() {
   rm -rf "$TEMP_DIR"
@@ -85,8 +99,32 @@ aws \
   --endpoint-url "$R2_ENDPOINT_URL" \
   s3 cp \
   "s3://$R2_BUCKET/$OBJECT_KEY" \
-  "$BACKUP_FILE" \
+  "$DOWNLOADED_FILE" \
   --only-show-errors
+
+if aws --endpoint-url "$R2_ENDPOINT_URL" s3api head-object \
+  --bucket "$R2_BUCKET" --key "${OBJECT_KEY}.sha256" >/dev/null 2>&1; then
+  aws --endpoint-url "$R2_ENDPOINT_URL" s3 cp \
+    "s3://$R2_BUCKET/${OBJECT_KEY}.sha256" "$CHECKSUM_FILE" --only-show-errors
+  verify_sha256 "$CHECKSUM_FILE" "$DOWNLOADED_FILE"
+elif [[ "$OBJECT_KEY" == *.enc ]]; then
+  echo "R2 restore blocked: encrypted backup checksum is missing"
+  exit 1
+else
+  echo "Warning: legacy backup has no checksum sidecar"
+fi
+
+if [[ "$OBJECT_KEY" == *.enc ]]; then
+  if [ "${#R2_BACKUP_ENCRYPTION_KEY}" -lt 32 ]; then
+    echo "R2_BACKUP_ENCRYPTION_KEY is required to restore encrypted backups"
+    exit 1
+  fi
+  export R2_BACKUP_ENCRYPTION_KEY
+  node "$SCRIPT_DIR/backup-crypto.mjs" decrypt "$DOWNLOADED_FILE" "$BACKUP_FILE"
+else
+  echo "Warning: restoring a legacy unencrypted backup"
+  mv "$DOWNLOADED_FILE" "$BACKUP_FILE"
+fi
 
 gzip -t "$BACKUP_FILE"
 

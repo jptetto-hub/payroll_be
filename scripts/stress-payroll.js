@@ -21,11 +21,11 @@ export const options = {
 };
 
 const BASE_URL = __ENV.BASE_URL || "http://localhost:5000";
-const TOKEN = __ENV.SUPER_ADMIN_TOKEN;
+const TOKEN = __ENV.ADMIN_TOKEN;
 
 export default function () {
   if (!TOKEN) {
-    console.error("Missing SUPER_ADMIN_TOKEN");
+    console.error("Missing ADMIN_TOKEN");
     payrollListErrors.add(1);
     return;
   }

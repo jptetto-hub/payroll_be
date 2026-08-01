@@ -1,11 +1,11 @@
 /* eslint-disable no-console */
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:5000";
+const COMPANY_SLUG = process.env.COMPANY_SLUG;
+const TEST_OTP = process.env.TEST_OTP || process.env.ADMIN_OTP;
 
 const ADMIN_PHONE = process.env.ADMIN_PHONE;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const SUPER_ADMIN_PHONE = process.env.SUPER_ADMIN_PHONE;
-const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD;
 
 const WEEKLY_EMPLOYEE_ID = process.env.WEEKLY_EMPLOYEE_ID;
 const MONTHLY_EMPLOYEE_ID = process.env.MONTHLY_EMPLOYEE_ID;
@@ -70,7 +70,7 @@ async function login(label, phone, password) {
   }
 
   const res = await request("POST", "/api/auth/login", {
-    body: { phone, password },
+    body: { companySlug: COMPANY_SLUG, phone, password, ...(TEST_OTP ? { otp: TEST_OTP } : {}) },
   });
 
   const token = extractToken(res.data);
@@ -244,8 +244,8 @@ async function testAdminCanAccessAttendance(token) {
   if (!token || !WEEKLY_EMPLOYEE_ID) return;
   const res = await request("GET", `/api/attendance/employee/${WEEKLY_EMPLOYEE_ID}/range?from=${WEEKLY_PERIOD_START}&to=${WEEKLY_PERIOD_END}`, { token });
 
-  if (res.status < 500) pass("ADMIN/SUPER_ADMIN can call attendance range without server error");
-  else fail("ADMIN/SUPER_ADMIN attendance range returned server error", { status: res.status, data: res.data });
+  if (res.status < 500) pass("Company ADMIN can call attendance range without server error");
+  else fail("Company ADMIN attendance range returned server error", { status: res.status, data: res.data });
 }
 
 async function main() {
@@ -256,12 +256,11 @@ async function main() {
     process.exit(1);
   }
 
-  const superAdminToken = await login("SUPER_ADMIN", SUPER_ADMIN_PHONE, SUPER_ADMIN_PASSWORD);
   const adminToken = await login("ADMIN", ADMIN_PHONE, ADMIN_PASSWORD);
-  const token = superAdminToken || adminToken;
+  const token = adminToken;
 
   if (!token) {
-    fail("No ADMIN/SUPER_ADMIN token available. Cannot continue.");
+    fail("No company ADMIN token available. Cannot continue.");
     process.exit(1);
   }
 

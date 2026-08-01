@@ -21,8 +21,6 @@ const PAYROLL_EMPLOYEE_BATCH_SIZE = Number(
   process.env.SEED_PAYROLL_EMPLOYEE_BATCH_SIZE || 10,
 );
 const PASSWORD = process.env.SEED_PASSWORD || "Password@123";
-const SUPER_ADMIN_PHONE = process.env.SEED_SUPER_ADMIN_PHONE || "9999999999";
-const SUPER_ADMIN_CODE = process.env.SEED_SUPER_ADMIN_CODE || "SUPERADMIN";
 const LOAD_EMPLOYEE_PREFIX = process.env.SEED_EMPLOYEE_PREFIX || "EMP";
 const LOAD_EFFECTIVE_FROM = new Date(
   process.env.SEED_START_DATE || "2024-05-01T00:00:00.000Z",
@@ -229,25 +227,6 @@ async function main() {
 
   const passwordHash = await bcrypt.hash(PASSWORD, 10);
 
-  await prisma.employee.upsert({
-    where: { phone: SUPER_ADMIN_PHONE },
-    update: {
-      password: passwordHash,
-      role: Role.SUPER_ADMIN,
-      status: EmployeeStatus.ACTIVE,
-    },
-    create: {
-      employeeCode: SUPER_ADMIN_CODE,
-      name: "Load Test Super Admin",
-      phone: SUPER_ADMIN_PHONE,
-      password: passwordHash,
-      role: Role.SUPER_ADMIN,
-      salaryType: SalaryType.MONTHLY,
-      status: EmployeeStatus.ACTIVE,
-      joiningDate: LOAD_EFFECTIVE_FROM,
-    },
-  });
-
   await prisma.systemSetting.upsert({
     where: { id: "default-settings" },
     update: {
@@ -290,7 +269,7 @@ async function main() {
         name: `Load Test Employee ${i}`,
         phone: `8${pad(i, 9)}`,
         password: passwordHash,
-        role: Role.USER,
+        role: Role.EMPLOYEE_USER,
         salaryType: SalaryType.MONTHLY,
         status: EmployeeStatus.ACTIVE,
         joiningDate: LOAD_EFFECTIVE_FROM,
@@ -313,7 +292,7 @@ async function main() {
 
   const employees = await prisma.employee.findMany({
     where: {
-      role: Role.USER,
+      role: Role.EMPLOYEE_USER,
       employeeCode: {
         startsWith: LOAD_EMPLOYEE_PREFIX,
       },

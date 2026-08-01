@@ -7,6 +7,7 @@ import {
 import { assertSalaryHistoryNotLocked } from "../../shared/payroll/payroll-lock.util";
 import { CacheService } from "../../utils/cache";
 import { AppError } from "../../shared/utils/app-error";
+import { isSelfServiceRole } from "../../shared/security/role-policy";
 
 const formatDate = (date: Date) => date.toISOString().slice(0, 10);
 const SALARY_HISTORY_READ_CACHE_PREFIX = "salary-history-read";
@@ -64,12 +65,15 @@ export class SalaryHistoryService {
     currentUserRole: Role,
     currentUserId: string,
   ) {
-    if (currentUserRole === Role.USER && employee.id !== currentUserId) {
+    if (isSelfServiceRole(currentUserRole) && employee.id !== currentUserId) {
       throw new AppError("You can view only your own salary history", 403);
     }
 
-    if (currentUserRole === Role.ADMIN && employee.role !== Role.USER) {
-      throw new AppError("ADMIN can access salary only for USER employees", 403);
+    if (
+      !isSelfServiceRole(currentUserRole) &&
+      employee.role === Role.SUPER_ADMIN
+    ) {
+      throw new AppError("Vendor identities do not have company salary", 403);
     }
   }
 
@@ -77,15 +81,15 @@ export class SalaryHistoryService {
     employee: { id: string; role: Role },
     authUser: SalaryHistoryAuthUser,
   ) {
-    if (authUser.role === Role.USER && employee.id !== authUser.id) {
+    if (isSelfServiceRole(authUser.role) && employee.id !== authUser.id) {
       throw new AppError("You can manage only your own salary history", 403);
     }
 
-    if (authUser.role === Role.ADMIN && employee.role !== Role.USER) {
-      throw new AppError(
-        "ADMIN can manage salary only for USER employees",
-        403,
-      );
+    if (
+      !isSelfServiceRole(authUser.role) &&
+      employee.role === Role.SUPER_ADMIN
+    ) {
+      throw new AppError("Vendor identities do not have company salary", 403);
     }
   }
 
@@ -180,15 +184,11 @@ export class SalaryHistoryService {
 
     return employees
       .filter((employee) => {
-        if (authUser.role === Role.USER) {
+        if (isSelfServiceRole(authUser.role)) {
           return employee.id === authUser.id;
         }
 
-        if (authUser.role === Role.ADMIN) {
-          return employee.role === Role.USER;
-        }
-
-        return true;
+        return employee.role !== Role.SUPER_ADMIN;
       })
       .map((employee) => ({
         employee,

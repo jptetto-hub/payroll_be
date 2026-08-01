@@ -139,3 +139,28 @@ write_sha256() {
 
   shasum -a 256 "$file_path" > "${file_path}.sha256"
 }
+
+verify_sha256() {
+  local checksum_file=$1
+  local expected
+  local file_path=$2
+  expected=$(awk '{print $1}' "$checksum_file")
+  local actual
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$file_path" | awk '{print $1}')
+  else
+    actual=$(shasum -a 256 "$file_path" | awk '{print $1}')
+  fi
+  if [ "$expected" != "$actual" ]; then
+    echo "Backup checksum verification failed"
+    exit 1
+  fi
+}
+
+replace_database_in_url() {
+  DATABASE_URL_TO_EDIT=$1 TARGET_DATABASE_NAME=$2 node -e '
+const url = new URL(process.env.DATABASE_URL_TO_EDIT);
+url.pathname = `/${process.env.TARGET_DATABASE_NAME}`;
+process.stdout.write(url.toString());
+'
+}

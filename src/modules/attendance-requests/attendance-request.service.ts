@@ -10,13 +10,18 @@ import {
   buildPaginationMeta,
   getPagination,
 } from "../../shared/utils/pagination.util";
-import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
+import { assertEmployeeInScope, resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
 import {
   assertAttendanceApprovalNotLocked,
   assertAttendanceRequestNotLocked,
 } from "../../shared/payroll/payroll-lock.util";
 import { CacheService } from "../../utils/cache";
 import { getBusinessDate } from "../../shared/time/business-date.util";
+import {
+  isSelfServiceRole,
+  tenantManagedRoles,
+} from "../../shared/security/role-policy";
+import { AppError } from "../../shared/utils/app-error";
 
 const normalizeDate = (date: string) => {
   const parsed = new Date(`${date}T00:00:00.000Z`);
@@ -45,6 +50,22 @@ const ensureDateOnOrAfterJoining = (params: {
 const ensureNotFutureDate = (date: Date) => {
   if (date > getBusinessDate()) {
     throw new Error("Future attendance request is not allowed");
+  }
+};
+
+const ensureCurrentAttendanceWeek = (date: Date) => {
+  const today = getBusinessDate();
+  const day = today.getUTCDay() || 7;
+  const monday = new Date(today);
+  monday.setUTCDate(today.getUTCDate() - day + 1);
+  const saturday = new Date(monday);
+  saturday.setUTCDate(monday.getUTCDate() + 5);
+
+  if (date < monday || date > saturday) {
+    throw new AppError(
+      `Employee attendance requests are limited to the current week (${formatDate(monday)} to ${formatDate(saturday)})`,
+      400,
+    );
   }
 };
 
@@ -192,22 +213,31 @@ const getRequestEmployeeLabel = (request: any) => ({
 type AttendanceRequestAuthUser = {
   id: string;
   role: Role;
+  accessScopes?: Array<any>;
 };
 
 export class AttendanceRequestService {
-  private static ensureCanManageRequestForEmployee(
+  private static async ensureCanManageRequestForEmployee(
     employee: { id: string; role: Role },
     authUser: AttendanceRequestAuthUser,
   ) {
-    if (authUser.role === Role.USER && employee.id !== authUser.id) {
+    if (isSelfServiceRole(authUser.role) && employee.id !== authUser.id) {
       throw new Error("You can manage only your own attendance requests");
     }
 
-    if (authUser.role === Role.ADMIN && employee.role !== Role.USER) {
-      throw new Error(
-        "ADMIN can manage attendance requests only for USER employees",
+    if (
+      !isSelfServiceRole(authUser.role) &&
+      employee.role === Role.SUPER_ADMIN
+    ) {
+      throw new AppError(
+        "Vendor identities do not have company attendance requests",
+        403,
       );
     }
+    if (employee.id === authUser.id) {
+      throw new AppError("A user cannot approve or reject their own attendance request", 403);
+    }
+    await assertEmployeeInScope(authUser, employee.id);
   }
 
   static async createRequest(
@@ -261,6 +291,9 @@ export class AttendanceRequestService {
     );
 
     normalizedDates.forEach(ensureNotFutureDate);
+    if (isSelfServiceRole(currentUser.role)) {
+      normalizedDates.forEach(ensureCurrentAttendanceWeek);
+    }
     normalizedDates.forEach((date) =>
       ensureDateOnOrAfterJoining({
         date,
@@ -485,24 +518,17 @@ export class AttendanceRequestService {
       employeeWhere,
     };
 
-    if (authUser.role === Role.USER) {
+    if (isSelfServiceRole(authUser.role)) {
       filters.employeeId = authUser.id;
       delete filters.employeeWhere;
     } else if (selectedEmployeeIds.length > 0) {
       filters.employeeIds = selectedEmployeeIds;
-      if (authUser.role === Role.ADMIN) {
+      if (!isSelfServiceRole(authUser.role)) {
         filters.employeeWhere = {
           ...(filters.employeeWhere ?? {}),
-          role: Role.USER,
+          role: { in: tenantManagedRoles },
         };
       }
-    } else if (
-      authUser.role === Role.SUPER_ADMIN &&
-      query.employeeId &&
-      query.employeeId !== "all"
-    ) {
-      filters.employeeId = query.employeeId;
-      delete filters.employeeWhere;
     }
 
     if (from && to) {
@@ -613,7 +639,7 @@ export class AttendanceRequestService {
       const employeeLabel = getRequestEmployeeLabel(request);
 
       try {
-        this.ensureCanManageRequestForEmployee(request.employee, authUser);
+        await this.ensureCanManageRequestForEmployee(request.employee, authUser);
 
         if (request.status !== RequestStatus.PENDING) {
           throw new Error("Only pending requests can be approved or rejected");
@@ -739,7 +765,7 @@ export class AttendanceRequestService {
       throw new Error("Attendance request not found");
     }
 
-    this.ensureCanManageRequestForEmployee(request.employee, authUser);
+    await this.ensureCanManageRequestForEmployee(request.employee, authUser);
 
     if (request.status !== RequestStatus.PENDING) {
       throw new Error("Only pending request can be approved");
@@ -821,7 +847,7 @@ export class AttendanceRequestService {
       throw new Error("Attendance request not found");
     }
 
-    this.ensureCanManageRequestForEmployee(request.employee, authUser);
+    await this.ensureCanManageRequestForEmployee(request.employee, authUser);
 
     if (request.status !== RequestStatus.PENDING) {
       throw new Error("Only pending request can be rejected");

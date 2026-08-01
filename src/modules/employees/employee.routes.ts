@@ -10,7 +10,7 @@ import {
   updateRoleSchema,
   updateStatusSchema,
 } from "./employee.validator";
-import { requireActionPermission } from "../../middlewares/action-permission.middleware";
+import { requireActionPermission, requireAnyActionPermission } from "../../middlewares/action-permission.middleware";
 
 const router = Router();
 
@@ -31,7 +31,7 @@ router.get(
 
 router.get(
   "/options",
-  requireActionPermission("employee.view"),
+  requireAnyActionPermission(["employee.view", "tax_declaration.manage", "benefit.manage", "document_delivery.manage"]),
   EmployeeController.options,
 );
 

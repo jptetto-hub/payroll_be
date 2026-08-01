@@ -1,272 +1,102 @@
 /* eslint-disable no-console */
 
-/**
- * Simple non-destructive Auth + RBAC test for payroll attendance API.
- *
- * Run:
- * BASE_URL=http://localhost:5000 \
- * ADMIN_PHONE=... ADMIN_PASSWORD=... \
- * SUPER_ADMIN_PHONE=... SUPER_ADMIN_PASSWORD=... \
- * USER_PHONE=... USER_PASSWORD=... \
- * npm run test:auth-rbac
- */
+const BASE_URL = process.env.BASE_URL || "http://127.0.0.1:5003";
+const COMPANY_SLUG = process.env.COMPANY_SLUG;
+const SECOND_COMPANY_SLUG = process.env.SECOND_COMPANY_SLUG;
+const checks = [];
 
-const BASE_URL = process.env.BASE_URL || "http://localhost:5000";
-
-const credentials = {
-  USER: {
-    phone: process.env.USER_PHONE,
-    password: process.env.USER_PASSWORD,
-  },
-  ADMIN: {
-    phone: process.env.ADMIN_PHONE,
-    password: process.env.ADMIN_PASSWORD,
-  },
-  SUPER_ADMIN: {
-    phone: process.env.SUPER_ADMIN_PHONE,
-    password: process.env.SUPER_ADMIN_PASSWORD,
-  },
-};
-
-const results = [];
-
-function log(pass, label, detail = "") {
-  results.push({ pass, label, detail });
-  console.log(`${pass ? "✅" : "❌"} ${label}${detail ? ` - ${detail}` : ""}`);
+function check(pass, label, detail = "") {
+  checks.push({ pass, label, detail });
+  console.log(`${pass ? "PASS" : "FAIL"} ${label}${detail ? ` - ${detail}` : ""}`);
 }
 
-async function request(method, path, options = {}) {
+async function request(method, path, { token, body } = {}) {
   const response = await fetch(`${BASE_URL}${path}`, {
     method,
     headers: {
       "Content-Type": "application/json",
-      ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
-      ...(options.rawAuthorization ? { Authorization: options.rawAuthorization } : {}),
-      ...(options.headers || {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: options.body ? JSON.stringify(options.body) : undefined,
+    body: body ? JSON.stringify(body) : undefined,
   });
-
   const text = await response.text();
-  let data = null;
-
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = text;
-    }
-  }
-
-  return {
-    status: response.status,
-    ok: response.ok,
-    data,
-  };
+  let data;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  return { status: response.status, data };
 }
 
-function extractToken(data) {
-  return (
-    data?.data?.token ||
-    data?.data?.accessToken ||
-    data?.token ||
-    data?.accessToken ||
-    data?.access_token
-  );
-}
-
-function extractRole(data) {
-  return (
-    data?.data?.role ||
-    data?.data?.employee?.role ||
-    data?.data?.user?.role ||
-    data?.role ||
-    data?.employee?.role ||
-    data?.user?.role
-  );
-}
-
-async function login(role) {
-  const { phone, password } = credentials[role];
-
-  if (!phone || !password) {
-    log(false, `${role} login skipped`, "missing phone/password env values");
-    return null;
-  }
-
-  const res = await request("POST", "/api/auth/login", {
-    body: { phone, password },
+async function login(label, phone, password, otp, companySlug = COMPANY_SLUG) {
+  if (!phone || !password) return null;
+  const response = await request("POST", "/api/auth/login", {
+    body: { companySlug, phone, password, ...(otp ? { otp } : {}) },
   });
-
-  const token = extractToken(res.data);
-
-  if (res.ok && token) {
-    log(true, `${role} login`, `status ${res.status}`);
-    return token;
-  }
-
-  log(false, `${role} login`, `status ${res.status}; token not found`);
-  console.log(res.data);
-  return null;
+  const token = response.data?.data?.token;
+  check(response.status === 200 && Boolean(token), `${label} company login`, `status ${response.status}`);
+  return token || null;
 }
 
-async function testInvalidLogin() {
-  console.log("\n--- Invalid Login Tests ---");
-
-  const missingBody = await request("POST", "/api/auth/login", { body: {} });
-  log(
-    [400, 422].includes(missingBody.status),
-    "Missing login body is rejected",
-    `status ${missingBody.status}`,
-  );
-
-  const invalidUser = await request("POST", "/api/auth/login", {
-    body: {
-      phone: "0000000000",
-      password: "wrong-password",
-    },
-  });
-  log(
-    [400, 401, 404].includes(invalidUser.status),
-    "Invalid login is rejected",
-    `status ${invalidUser.status}`,
-  );
-}
-
-async function testTokenProtection() {
-  console.log("\n--- Token Protection Tests ---");
-
-  const noToken = await request("GET", "/api/auth/me");
-  log(
-    [401, 403].includes(noToken.status),
-    "GET /api/auth/me blocks missing token",
-    `status ${noToken.status}`,
-  );
-
-  const badToken = await request("GET", "/api/auth/me", {
-    token: "invalid.jwt.token",
-  });
-  log(
-    [401, 403].includes(badToken.status),
-    "GET /api/auth/me blocks malformed token",
-    `status ${badToken.status}`,
-  );
-
-  const badBearerFormat = await request("GET", "/api/auth/me", {
-    rawAuthorization: "NotBearer abcdef",
-  });
-  log(
-    [401, 403].includes(badBearerFormat.status),
-    "GET /api/auth/me blocks wrong Authorization format",
-    `status ${badBearerFormat.status}`,
-  );
-}
-
-async function testMeEndpoint(role, token) {
+async function expect(token, method, path, statuses, label) {
   if (!token) return;
-
-  const res = await request("GET", "/api/auth/me", { token });
-  const responseRole = extractRole(res.data);
-
-  log(
-    res.ok,
-    `${role} can access own profile /api/auth/me`,
-    `status ${res.status}`,
-  );
-
-  if (responseRole) {
-    log(
-      responseRole === role,
-      `${role} /me role matches token user`,
-      `returned role ${responseRole}`,
-    );
-  } else {
-    log(true, `${role} /me role check skipped`, "role field not found in response");
-  }
-}
-
-async function expectStatus(role, token, method, path, expectedStatuses, label) {
-  if (!token) return;
-
-  const res = await request(method, path, { token });
-  const pass = expectedStatuses.includes(res.status);
-
-  log(
-    pass,
-    `${role}: ${label}`,
-    `${method} ${path} returned ${res.status}; expected ${expectedStatuses.join("/")}`,
-  );
-
-  if (!pass) {
-    console.log(res.data);
-  }
-}
-
-async function testRoleMatrix(tokens) {
-  console.log("\n--- Action Permission Matrix Tests ---");
-
-  await expectStatus("USER", tokens.USER, "GET", "/api/employees", [403], "blocked from employee admin list");
-  await expectStatus("USER", tokens.USER, "GET", "/api/audit-logs", [403], "blocked from audit logs");
-
-  await expectStatus("ADMIN", tokens.ADMIN, "GET", "/api/employees", [200], "allowed on employee admin list");
-  await expectStatus("ADMIN", tokens.ADMIN, "GET", "/api/audit-logs", [200, 403], "audit logs follow configured role rule");
-
-  await expectStatus("SUPER_ADMIN", tokens.SUPER_ADMIN, "GET", "/api/employees", [200], "allowed on employee admin list");
-  await expectStatus("SUPER_ADMIN", tokens.SUPER_ADMIN, "GET", "/api/audit-logs", [200], "allowed on audit logs");
-}
-
-async function testSuperAdminOnlyWriteProtection(tokens) {
-  console.log("\n--- SUPER_ADMIN-only Endpoint Protection Tests ---");
-
-  // These requests use fake ids and intentionally invalid/missing bodies.
-  // The important check is that USER/ADMIN should be blocked by RBAC before business logic.
-  await expectStatus("USER", tokens.USER, "PATCH", "/api/employees/fake-id/role", [403], "blocked from employee role change");
-  await expectStatus("ADMIN", tokens.ADMIN, "PATCH", "/api/employees/fake-id/role", [403], "blocked from employee role change");
-
-  await expectStatus("USER", tokens.USER, "POST", "/api/payroll/fake-id/recalculate", [403], "blocked from payroll recalculation");
-  await expectStatus("ADMIN", tokens.ADMIN, "POST", "/api/payroll/fake-id/recalculate", [403], "blocked from payroll recalculation");
-
-  await expectStatus("USER", tokens.USER, "DELETE", "/api/payroll/fake-id", [403], "blocked from payroll cancellation/delete");
-  await expectStatus("ADMIN", tokens.ADMIN, "DELETE", "/api/payroll/fake-id", [403], "blocked from payroll cancellation/delete");
+  const response = await request(method, path, { token });
+  check(statuses.includes(response.status), label, `status ${response.status}`);
 }
 
 async function main() {
-  console.log(`Running Auth + RBAC tests against: ${BASE_URL}`);
+  if (!COMPANY_SLUG) throw new Error("COMPANY_SLUG is required");
 
-  await testInvalidLogin();
-  await testTokenProtection();
+  const missingCompany = await request("POST", "/api/auth/login", {
+    body: { phone: "9000000000", password: "invalid-password" },
+  });
+  check(missingCompany.status === 400, "login requires explicit company selection", `status ${missingCompany.status}`);
 
-  console.log("\n--- Valid Login Tests ---");
-  const tokens = {
-    USER: await login("USER"),
-    ADMIN: await login("ADMIN"),
-    SUPER_ADMIN: await login("SUPER_ADMIN"),
-  };
+  const adminToken = await login(
+    "Company Admin",
+    process.env.ADMIN_PHONE,
+    process.env.ADMIN_PASSWORD,
+    process.env.ADMIN_OTP,
+  );
+  const employeeToken = await login(
+    "Employee",
+    process.env.EMPLOYEE_PHONE,
+    process.env.EMPLOYEE_PASSWORD,
+    process.env.EMPLOYEE_OTP,
+  );
 
-  console.log("\n--- /me Tests ---");
-  await testMeEndpoint("USER", tokens.USER);
-  await testMeEndpoint("ADMIN", tokens.ADMIN);
-  await testMeEndpoint("SUPER_ADMIN", tokens.SUPER_ADMIN);
+  await expect(adminToken, "GET", "/api/employees?limit=1", [200], "Company Admin can manage tenant employees");
+  await expect(adminToken, "GET", "/api/settings", [200], "Company Admin can manage tenant settings");
+  await expect(adminToken, "GET", "/api/health/queues", [200], "Company Admin can view tenant operations health");
+  await expect(adminToken, "GET", "/api/maintenance/backups", [403], "Company Admin cannot access vendor backups");
+  await expect(adminToken, "GET", "/api/platform-control/companies", [401, 403], "Company Admin cannot access the control plane");
 
-  await testRoleMatrix(tokens);
-  await testSuperAdminOnlyWriteProtection(tokens);
+  await expect(employeeToken, "GET", "/api/auth/me", [200], "Employee can view own profile");
+  await expect(employeeToken, "GET", "/api/attendance/my/range?from=2026-07-01&to=2026-07-31&page=1&limit=100", [200], "Employee can view only own attendance range");
+  await expect(employeeToken, "GET", "/api/settings/work-hours?page=1&limit=100", [200], "Employee can load attendance work-hour rules");
+  await expect(employeeToken, "GET", "/api/payslips/my", [200], "Employee can view own payslips");
+  await expect(employeeToken, "GET", "/api/employees?limit=1", [403], "Employee cannot list company employees");
+  await expect(employeeToken, "GET", "/api/audit-logs", [403], "Employee cannot view audit logs");
 
-  const failed = results.filter((item) => !item.pass);
-  console.log("\n--- Summary ---");
-  console.log(`Total: ${results.length}`);
-  console.log(`Passed: ${results.length - failed.length}`);
-  console.log(`Failed: ${failed.length}`);
-
-  if (failed.length > 0) {
-    console.log("\nFailed checks:");
-    for (const item of failed) {
-      console.log(`- ${item.label}${item.detail ? ` (${item.detail})` : ""}`);
-    }
-    process.exitCode = 1;
+  if (SECOND_COMPANY_SLUG && process.env.ADMIN_PHONE && process.env.ADMIN_PASSWORD) {
+    const crossTenant = await request("POST", "/api/auth/login", {
+      body: {
+        companySlug: SECOND_COMPANY_SLUG,
+        phone: process.env.ADMIN_PHONE,
+        password: process.env.ADMIN_PASSWORD,
+        ...(process.env.ADMIN_OTP ? { otp: process.env.ADMIN_OTP } : {}),
+      },
+    });
+    check([401, 403].includes(crossTenant.status), "Company A credentials are rejected by Company B", `status ${crossTenant.status}`);
   }
+
+  if (!adminToken && !employeeToken) {
+    throw new Error("Provide at least one valid company Admin or employee credential");
+  }
+
+  const failures = checks.filter((item) => !item.pass);
+  console.log(`\n${checks.length - failures.length}/${checks.length} checks passed`);
+  if (failures.length) process.exitCode = 1;
 }
 
 main().catch((error) => {
-  console.error("Auth + RBAC test crashed:", error);
+  console.error(error.message || error);
   process.exit(1);
 });

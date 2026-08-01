@@ -1,13 +1,13 @@
 /* eslint-disable no-console */
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:5000";
+const COMPANY_SLUG = process.env.COMPANY_SLUG;
+const TEST_OTP = process.env.TEST_OTP || process.env.ADMIN_OTP;
 
 const USER_PHONE = process.env.USER_PHONE;
 const USER_PASSWORD = process.env.USER_PASSWORD;
 const ADMIN_PHONE = process.env.ADMIN_PHONE;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const SUPER_ADMIN_PHONE = process.env.SUPER_ADMIN_PHONE;
-const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD;
 
 const REQUEST_ADD_DATE = process.env.REQUEST_ADD_DATE || "2026-05-18";
 const REQUEST_REJECT_DATE = process.env.REQUEST_REJECT_DATE || "2026-05-19";
@@ -95,7 +95,7 @@ async function login(label, phone, password) {
   }
 
   const res = await request("POST", "/api/auth/login", {
-    body: { phone, password },
+    body: { companySlug: COMPANY_SLUG, phone, password, ...(TEST_OTP ? { otp: TEST_OTP } : {}) },
   });
 
   const token = extractToken(res.data);
@@ -145,8 +145,8 @@ async function testRoleBlocks(userToken, adminToken) {
       token: userToken,
     });
 
-    if (userApprove.status === 401 || userApprove.status === 403) pass("USER is blocked from approving attendance request");
-    else fail("USER should be blocked from approving attendance request", { status: userApprove.status, data: userApprove.data });
+    if (userApprove.status === 401 || userApprove.status === 403) pass("EMPLOYEE_USER is blocked from approving attendance request");
+    else fail("EMPLOYEE_USER should be blocked from approving attendance request", { status: userApprove.status, data: userApprove.data });
   }
 }
 
@@ -269,7 +269,7 @@ async function testPendingRequests(token, label, employeeId) {
 
 async function approveRequest(superAdminToken, requestId) {
   if (!superAdminToken || !requestId) {
-    warn("Approval skipped because SUPER_ADMIN token or request id is missing");
+    warn("Approval skipped because company ADMIN token or request id is missing");
     return;
   }
 
@@ -278,7 +278,7 @@ async function approveRequest(superAdminToken, requestId) {
   });
 
   if (res.ok) {
-    pass("SUPER_ADMIN approved attendance request");
+    pass("Company ADMIN approved attendance request");
     return;
   }
 
@@ -293,7 +293,7 @@ async function approveRequest(superAdminToken, requestId) {
 
 async function rejectRequest(superAdminToken, requestId) {
   if (!superAdminToken || !requestId) {
-    warn("Rejection skipped because SUPER_ADMIN token or request id is missing");
+    warn("Rejection skipped because company ADMIN token or request id is missing");
     return;
   }
 
@@ -303,7 +303,7 @@ async function rejectRequest(superAdminToken, requestId) {
   });
 
   if (res.ok) {
-    pass("SUPER_ADMIN rejected attendance request");
+    pass("Company ADMIN rejected attendance request");
     return;
   }
 
@@ -331,7 +331,7 @@ async function testDecisionEndpoint(superAdminToken, requestId) {
     },
   });
 
-  if (res.ok) pass("SUPER_ADMIN bulk decision endpoint works");
+  if (res.ok) pass("Company ADMIN bulk decision endpoint works");
   else warn("Bulk decision endpoint could not complete, possibly because request is no longer pending", { status: res.status, data: res.data });
 }
 
@@ -344,11 +344,10 @@ async function main() {
 
   const userLogin = await login("USER", USER_PHONE, USER_PASSWORD);
   const adminLogin = await login("ADMIN", ADMIN_PHONE, ADMIN_PASSWORD);
-  const superAdminLogin = await login("SUPER_ADMIN", SUPER_ADMIN_PHONE, SUPER_ADMIN_PASSWORD);
 
   const userToken = userLogin.token;
   const adminToken = adminLogin.token;
-  const superAdminToken = superAdminLogin.token;
+  const superAdminToken = adminToken;
   const userEmployeeId = userLogin.employee?.id;
 
   if (!userToken) {

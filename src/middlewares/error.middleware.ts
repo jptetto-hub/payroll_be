@@ -5,6 +5,7 @@ import { AppError } from "../shared/utils/app-error";
 import { AuditLogService } from "../modules/audit-logs/audit-log.service";
 import { logger } from "../config/logger";
 import { Sentry } from "../config/sentry";
+import { getTenantContext } from "../config/tenant-context";
 
 export const errorHandler = async (
   error: any,
@@ -37,30 +38,36 @@ export const errorHandler = async (
                   ? 400
                 : 500;
 
-  AuditLogService.log({
-    userId: req.user?.id,
-    appUserId: req.user?.appUserId ?? undefined,
-    action:
-      error instanceof ZodError
-        ? ("VALIDATION_FAILED" as any)
-        : statusCode === 401 || statusCode === 403
-          ? ("UNAUTHORIZED" as any)
-          : ("FAILED" as any),
-    module: "API",
-    entityId:
-      typeof req.params?.id === "string" ? req.params.id : undefined,
-    description:
-      error instanceof ZodError
-        ? `Validation failed for ${req.method} ${req.originalUrl}`
-        : `${req.method} ${req.originalUrl} failed`,
-    status: "FAILED",
-    newData:
-      error instanceof ZodError
-        ? { issues: error.issues }
-        : { message: error?.message || "Internal server error" },
-  }).catch((auditError) => {
-    logger.error({ error: auditError }, "Audit failure log failed");
-  });
+  // Platform-control, setup, login and signed integration routes do not have a
+  // tenant context. Never fall back to DATABASE_URL for their audit record;
+  // doing so can target a removed legacy/default database. Tenant failures are
+  // immutable-audited only when the request has resolved a company.
+  if (getTenantContext()) {
+    AuditLogService.log({
+      userId: req.user?.id,
+      appUserId: req.user?.appUserId ?? undefined,
+      action:
+        error instanceof ZodError
+          ? ("VALIDATION_FAILED" as any)
+          : statusCode === 401 || statusCode === 403
+            ? ("UNAUTHORIZED" as any)
+            : ("FAILED" as any),
+      module: "API",
+      entityId:
+        typeof req.params?.id === "string" ? req.params.id : undefined,
+      description:
+        error instanceof ZodError
+          ? `Validation failed for ${req.method} ${req.originalUrl}`
+          : `${req.method} ${req.originalUrl} failed`,
+      status: "FAILED",
+      newData:
+        error instanceof ZodError
+          ? { issues: error.issues }
+          : { message: error?.message || "Internal server error" },
+    }).catch((auditError) => {
+      logger.error({ error: auditError }, "Audit failure log failed");
+    });
+  }
 
   logger.error(
     {
@@ -116,6 +123,7 @@ export const errorHandler = async (
           ? error.errors
           : error?.errors || [],
     ...(process.env.NODE_ENV !== "production" &&
+      process.env.EXPOSE_API_ERROR_STACKS === "true" &&
       !isPrismaTransactionTimeout &&
       error?.stack && {
         stack: error.stack,

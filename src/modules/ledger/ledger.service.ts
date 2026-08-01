@@ -10,13 +10,18 @@ import {
 } from "../../shared/utils/cursor-pagination.util";
 import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
 import { CacheService } from "../../utils/cache";
+import { isSelfServiceRole } from "../../shared/security/role-policy";
+import { AppError } from "../../shared/utils/app-error";
 
 const LEDGER_READ_CACHE_PREFIX = "ledger-read";
 const LEDGER_READ_CACHE_TTL = 30;
 
 const ensureEmployeeAccess = (targetRole: Role, currentRole: Role) => {
-  if (currentRole === Role.ADMIN && targetRole !== Role.USER) {
-    throw new Error("ADMIN can access ledger only for USER employees");
+  if (
+    !isSelfServiceRole(currentRole) &&
+    targetRole === Role.SUPER_ADMIN
+  ) {
+    throw new AppError("Vendor identities do not have company ledger entries", 403);
   }
 };
 
@@ -486,7 +491,7 @@ export class LedgerService {
       throw new Error("Employee not found");
     }
 
-    if (params.authUser.role === Role.USER && employee.id !== params.authUser.id) {
+    if (isSelfServiceRole(params.authUser.role) && employee.id !== params.authUser.id) {
       throw new Error("You can adjust only your own ledger");
     }
 
@@ -804,7 +809,7 @@ export class LedgerService {
             ...employeeWhere,
             id: {
               in:
-                authUser.role === Role.USER
+                isSelfServiceRole(authUser.role)
                   ? requestedEmployeeIds.filter((id) => id === authUser.id)
                   : requestedEmployeeIds,
             },
@@ -814,13 +819,13 @@ export class LedgerService {
     const directEmployeeId =
       requestedEmployeeIds.length > 0
         ? undefined
-        : authUser.role === Role.USER
+        : isSelfServiceRole(authUser.role)
         ? authUser.id
         : query.employeeId && query.employeeId !== "all"
           ? query.employeeId
           : undefined;
 
-    if (authUser.role === Role.USER && requestedEmployeeIds.length > 0) {
+    if (isSelfServiceRole(authUser.role) && requestedEmployeeIds.length > 0) {
       const hasForbiddenEmployee = requestedEmployeeIds.some(
         (id) => id !== authUser.id,
       );
@@ -867,11 +872,11 @@ export class LedgerService {
       throw new Error("Ledger entry not found");
     }
 
-    if (authUser.role === Role.USER && entry.employeeId !== authUser.id) {
+    if (isSelfServiceRole(authUser.role) && entry.employeeId !== authUser.id) {
       throw new Error("You do not have permission to view this ledger entry");
     }
 
-    if (authUser.role === Role.ADMIN && entry.employee) {
+    if (!isSelfServiceRole(authUser.role) && entry.employee) {
       ensureEmployeeAccess(entry.employee.role, authUser.role);
     }
 
@@ -935,7 +940,7 @@ export class LedgerService {
       throw new Error("Employee not found");
     }
 
-    if (authUser.role === Role.USER && employeeId !== authUser.id) {
+    if (isSelfServiceRole(authUser.role) && employeeId !== authUser.id) {
       throw new Error("You can access only your own ledger");
     }
 
@@ -995,7 +1000,7 @@ export class LedgerService {
       throw new Error("Payroll not found");
     }
 
-    if (authUser.role === Role.USER && payroll.employee.id !== authUser.id) {
+    if (isSelfServiceRole(authUser.role) && payroll.employee.id !== authUser.id) {
       throw new Error("You can access only your own payroll ledger");
     }
 

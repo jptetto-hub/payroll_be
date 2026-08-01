@@ -17,8 +17,8 @@ export const createUserSchema = z.object({
     phone: phoneSchema,
     email: optionalEmailSchema,
     password: z.string().min(6).max(72),
-    employeeId: z.string().uuid().optional().nullable(),
-    legacyRole: z.nativeEnum(Role).default(Role.USER),
+    employeeId: z.string().uuid("A linked employee is required"),
+    legacyRole: z.nativeEnum(Role).default(Role.EMPLOYEE_USER),
     roleCodes: z.array(z.string().min(2).max(80)).optional(),
     permissionKeys: z.array(z.string().min(3).max(120)).optional(),
   }),
@@ -30,7 +30,6 @@ export const updateUserSchema = z.object({
     phone: phoneSchema.optional(),
     email: optionalEmailSchema,
     employeeId: z.string().uuid().optional().nullable(),
-    legacyRole: z.nativeEnum(Role).optional(),
     status: z.nativeEnum(UserStatus).optional(),
   }),
 });

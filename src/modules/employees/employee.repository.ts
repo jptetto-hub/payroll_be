@@ -17,7 +17,12 @@ type CreateEmployeeInput = {
   department?: string;
   departmentId?: string | null;
   designationId?: string | null;
+  salaryStructureId?: string | null;
+  branchId?: string | null;
+  locationId?: string | null;
+  managerId?: string | null;
   joiningDate: Date;
+  exitDate?: Date | null;
   salaryType: SalaryType;
   advanceDeductionMode?: AdvanceDeductionMode;
   role: Role;
@@ -25,10 +30,40 @@ type CreateEmployeeInput = {
 };
 
 export class EmployeeRepository {
-  static create(data: CreateEmployeeInput) {
+  static async create(data: CreateEmployeeInput) {
+    const roleDefinition = await prisma.roleDefinition.findUnique({
+      where: { code: data.role },
+      select: { id: true },
+    });
+
     return prisma.employee.create({
-      data,
+      data: {
+        ...data,
+        appUsers: {
+          create: {
+            name: data.name,
+            email: data.email || null,
+            phone: data.phone,
+            password: data.password,
+            legacyRole: data.role,
+            ...(roleDefinition && {
+              roles: {
+                create: {
+                  role: { connect: { id: roleDefinition.id } },
+                },
+              },
+            }),
+          },
+        },
+      },
       select: this.defaultSelect(),
+    });
+  }
+
+  static findAppUserByPhone(phone: string) {
+    return prisma.appUser.findUnique({
+      where: { phone },
+      select: { id: true },
     });
   }
 
@@ -65,6 +100,9 @@ export class EmployeeRepository {
     employeeIds?: string[];
     visibleRoles?: Role[];
     visibleEmployeeId?: string;
+    branchIds?: string[];
+    departmentIds?: string[];
+    locationIds?: string[];
     salaryType?: SalaryType;
     department?: string;
     skip: number;
@@ -103,6 +141,13 @@ export class EmployeeRepository {
       ...(scopedEmployeeIds && { id: { in: scopedEmployeeIds } }),
       ...(params.salaryType && { salaryType: params.salaryType }),
       ...(params.department && { department: params.department }),
+      ...((params.branchIds || params.departmentIds || params.locationIds) && {
+        OR: [
+          ...(params.branchIds?.map((branchId) => ({ branchId })) ?? []),
+          ...(params.departmentIds?.map((departmentId) => ({ departmentId })) ?? []),
+          ...(params.locationIds?.map((locationId) => ({ locationId })) ?? []),
+        ],
+      }),
       ...(params.search && {
         OR: [
           { name: { contains: params.search, mode: "insensitive" as const } },
@@ -146,6 +191,9 @@ export class EmployeeRepository {
     employeeIds?: string[];
     visibleRoles?: Role[];
     visibleEmployeeId?: string;
+    branchIds?: string[];
+    departmentIds?: string[];
+    locationIds?: string[];
   }) {
     const search = params.search?.trim();
 
@@ -159,6 +207,13 @@ export class EmployeeRepository {
         ...(params.employeeIds?.length && { id: { in: params.employeeIds } }),
         ...(params.visibleRoles && { role: { in: params.visibleRoles } }),
         ...(params.visibleEmployeeId && { id: params.visibleEmployeeId }),
+        ...((params.branchIds || params.departmentIds || params.locationIds) && {
+          OR: [
+            ...(params.branchIds?.map((branchId) => ({ branchId })) ?? []),
+            ...(params.departmentIds?.map((departmentId) => ({ departmentId })) ?? []),
+            ...(params.locationIds?.map((locationId) => ({ locationId })) ?? []),
+          ],
+        }),
         ...(params.department && {
           department: {
             contains: params.department,
@@ -205,11 +260,17 @@ export class EmployeeRepository {
         employeeCode: true,
         salaryType: true,
         advanceDeductionMode: true,
+        salaryStructureId: true,
+        salaryStructure: {
+          select: { id: true, code: true, name: true, isActive: true },
+        },
         status: true,
         role: true,
         department: true,
         designation: true,
         joiningDate: true,
+        branchId: true,
+        locationId: true,
       },
     });
   }
@@ -238,6 +299,39 @@ export class EmployeeRepository {
     });
   }
 
+  static async syncPrimaryAppUser(
+    employeeId: string,
+    data: {
+      name?: string;
+      email?: string | null;
+      phone?: string;
+      password?: string;
+      role?: Role;
+      status?: EmployeeStatus;
+    },
+  ) {
+    const appUser = await prisma.appUser.findFirst({
+      where: { employeeId },
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+    });
+
+    if (!appUser) return null;
+
+    return prisma.appUser.update({
+      where: { id: appUser.id },
+      data: {
+        ...(data.name !== undefined && { name: data.name }),
+        ...(data.email !== undefined && { email: data.email }),
+        ...(data.phone !== undefined && { phone: data.phone }),
+        ...(data.password !== undefined && { password: data.password }),
+        ...(data.role !== undefined && { legacyRole: data.role }),
+        ...(data.status !== undefined && { status: data.status }),
+      },
+      select: { id: true },
+    });
+  }
+
   static defaultSelect() {
     return {
       id: true,
@@ -250,9 +344,20 @@ export class EmployeeRepository {
       department: true,
       departmentId: true,
       designationId: true,
+      branchId: true,
+      locationId: true,
+      managerId: true,
       joiningDate: true,
+      exitDate: true,
       salaryType: true,
       advanceDeductionMode: true,
+      salaryStructureId: true,
+      salaryStructure: {
+        select: { id: true, code: true, name: true, isActive: true },
+      },
+      branch: { select: { id: true, code: true, name: true } },
+      location: { select: { id: true, code: true, name: true, timezone: true } },
+      manager: { select: { id: true, employeeCode: true, name: true } },
       status: true,
       role: true,
       profileImage: true,

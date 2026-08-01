@@ -10,14 +10,14 @@ router.get("/system", HealthController.system);
 router.get(
   "/queues",
   authMiddleware,
-  requireActionPermission("backup.manage"),
+  requireActionPermission("settings.manage"),
   HealthController.queues,
 );
 
 router.get(
   "/workers",
   authMiddleware,
-  requireActionPermission("backup.manage"),
+  requireActionPermission("settings.manage"),
   HealthController.workers,
 );
 

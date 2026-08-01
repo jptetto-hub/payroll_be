@@ -16,10 +16,11 @@ import {
   upsertManualDeductionSchema,
 } from "./advance.validator";
 import { requireActionPermission } from "../../middlewares/action-permission.middleware";
+import { requireProductFeature } from "../../middlewares/product-feature.middleware";
 
 const router = Router();
 
-router.use(authMiddleware);
+router.use(authMiddleware, requireProductFeature("ADVANCES"));
 
 router.post(
   "/bulk",

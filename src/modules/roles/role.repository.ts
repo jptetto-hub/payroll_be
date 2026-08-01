@@ -31,10 +31,15 @@ const roleSelect = {
 } satisfies Prisma.RoleDefinitionSelect;
 
 export class RoleRepository {
-  static list(params: { search?: string; includeInactive?: boolean }) {
+  static list(params: {
+    search?: string;
+    includeInactive?: boolean;
+    excludeSuperAdmin?: boolean;
+  }) {
     const search = params.search?.trim();
     const where: Prisma.RoleDefinitionWhereInput = {
       ...(!params.includeInactive && { isActive: true }),
+      ...(params.excludeSuperAdmin && { code: { not: "SUPER_ADMIN" } }),
       ...(search && {
         OR: [
           { code: { contains: search, mode: "insensitive" } },

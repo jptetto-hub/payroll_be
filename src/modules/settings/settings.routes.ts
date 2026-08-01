@@ -5,18 +5,26 @@ import { validate } from "../../middlewares/validate.middleware";
 import {
   createWorkHourSettingSchema,
   updateOrganizationTimezoneSchema,
-  updateRolePermissionsSchema,
   updateSettingsSchema,
   updateWorkHourSettingSchema,
 } from "./settings.validator";
 import { sensitiveActionRateLimiter } from "../../middlewares/rateLimit.middleware";
-import { requireActionPermission } from "../../middlewares/action-permission.middleware";
+import {
+  requireActionPermission,
+  requireAnyActionPermission,
+} from "../../middlewares/action-permission.middleware";
+import { SalaryStructureController } from "../salary-structures/salary-structure.controller";
+import {
+  createSalaryStructureSchema,
+  listSalaryStructuresSchema,
+  updateSalaryStructureSchema,
+} from "../salary-structures/salary-structure.validator";
 
 const router = Router();
 
-router.use(authMiddleware);
+router.get("/product-context", SettingsController.getProductContext);
 
-router.get("/permissions/me", SettingsController.getMyPermissions);
+router.use(authMiddleware);
 
 router.get(
   "/action-permissions/me",
@@ -27,20 +35,6 @@ router.get("/date-selection-mode", SettingsController.getDateSelectionMode);
 router.get(
   "/organization-timezone",
   SettingsController.getOrganizationTimezone,
-);
-
-router.get(
-  "/permissions",
-  requireActionPermission("permission.manage"),
-  SettingsController.getRolePermissions,
-);
-
-router.put(
-  "/permissions",
-  requireActionPermission("permission.manage"),
-  sensitiveActionRateLimiter,
-  validate(updateRolePermissionsSchema),
-  SettingsController.updateRolePermissions,
 );
 
 router.get(
@@ -59,8 +53,42 @@ router.patch(
 
 router.get(
   "/work-hours",
-  requireActionPermission("settings.manage"),
+  requireAnyActionPermission([
+    "settings.manage",
+    "attendance.view_all",
+    "attendance.view_own",
+  ]),
   SettingsController.listWorkHourSettings,
+);
+
+router.get(
+  "/salary-structures",
+  requireActionPermission("salary_structure.view"),
+  validate(listSalaryStructuresSchema),
+  SalaryStructureController.list,
+);
+
+router.post(
+  "/salary-structures",
+  requireActionPermission("salary_structure.manage"),
+  sensitiveActionRateLimiter,
+  validate(createSalaryStructureSchema),
+  SalaryStructureController.create,
+);
+
+router.patch(
+  "/salary-structures/:id",
+  requireActionPermission("salary_structure.manage"),
+  sensitiveActionRateLimiter,
+  validate(updateSalaryStructureSchema),
+  SalaryStructureController.update,
+);
+
+router.delete(
+  "/salary-structures/:id",
+  requireActionPermission("salary_structure.manage"),
+  sensitiveActionRateLimiter,
+  SalaryStructureController.deactivate,
 );
 
 router.post(

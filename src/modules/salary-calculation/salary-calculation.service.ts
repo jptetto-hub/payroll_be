@@ -1,16 +1,19 @@
 import {
   AdvanceDeductionMode,
+  AccessScopeType,
   AttendanceStatus,
   Role,
   SalaryType,
 } from "@prisma/client";
 import { SalaryCalculationRepository } from "./salary-calculation.repository";
 import { PayrollCarryForwardRepository } from "../payroll-carry-forward/payroll-carry-forward.repository";
-import { getWorkingDatesBetween } from "../../shared/payroll/payrollDate.utils";
 import { getEffectivePayrollPeriod } from "../../shared/payroll/payrollPeriod.utils";
 import { OvertimeService } from "../../services/overtime.service";
 import { PerformanceTimer } from "../../utils/performanceTimer";
 import { AppError } from "../../shared/utils/app-error";
+import { SettingsService } from "../settings/settings.service";
+import { CompliancePayrollService } from "../compliance/compliance-payroll.service";
+import { isSelfServiceRole } from "../../shared/security/role-policy";
 
 const parseDateOnly = (value: string) => {
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -23,18 +26,6 @@ const parseDateOnly = (value: string) => {
 };
 
 const formatDate = (date: Date) => date.toISOString().slice(0, 10);
-
-const ensureDateOnOrAfterJoining = (params: {
-  date: Date;
-  joiningDate: Date;
-  action: string;
-}) => {
-  if (formatDate(params.date) < formatDate(params.joiningDate)) {
-    throw new Error(
-      `${params.action} cannot be before employee joining date ${formatDate(params.joiningDate)}`,
-    );
-  }
-};
 
 const addDays = (date: Date | string, days: number) => {
   const copy = new Date(date);
@@ -54,6 +45,43 @@ const roundMoney = (amount: number) => Math.round(amount * 100) / 100;
 const roundFinalSalary = (amount: number) => Math.round(amount);
 
 const toNumber = (value: unknown) => Number(value ?? 0);
+
+const buildSalaryStructureSnapshot = (
+  structure: any,
+  baseSalary: number,
+  proratedSalary: number,
+) => {
+  if (!structure) return null;
+
+  const ratio = baseSalary > 0 ? proratedSalary / baseSalary : 0;
+  return {
+    id: structure.id,
+    code: structure.code,
+    name: structure.name,
+    components: (structure.components ?? []).map((component: any) => {
+      const configuredAmount =
+        component.calculationType === "PERCENTAGE_OF_BASE"
+          ? roundMoney((baseSalary * Number(component.value)) / 100)
+          : roundMoney(Number(component.value));
+
+      return {
+        id: component.id,
+        parentId: component.parentId,
+        code: component.code,
+        name: component.name,
+        componentType: component.componentType,
+        calculationType: component.calculationType,
+        configuredValue: Number(component.value),
+        configuredAmount,
+        proratedAmount: roundMoney(configuredAmount * ratio),
+        displayOrder: component.displayOrder,
+        isTaxable: component.isTaxable,
+        affectsGross: component.affectsGross,
+        affectsNet: component.affectsNet,
+      };
+    }),
+  };
+};
 
 const getWeeklyCarryInSunday = (params: {
   salaryType: SalaryType;
@@ -143,15 +171,24 @@ type SalaryPreviewEmployee = {
   status: string;
   salaryType: SalaryType;
   advanceDeductionMode?: AdvanceDeductionMode;
+  salaryStructureId?: string | null;
+  salaryStructure?: any;
   joiningDate: Date;
+  locationId?: string | null;
+  exitDate?: Date | null;
 };
 
 type SalaryPreviewOptions = {
   employee?: SalaryPreviewEmployee;
-  authUser?: { id: string; role: Role };
+  authUser?: {
+    id: string;
+    role: Role;
+    accessScopes?: Array<{ scopeType: AccessScopeType; scopeId: string }>;
+  };
   skipActivePayrollSnapshot?: boolean;
   manualDeductionAmountOverride?: number;
   recalculationPayrollSnapshot?: {
+    id?: string;
     advanceBreakdown?: unknown;
   };
 };
@@ -310,6 +347,7 @@ const buildPreviewFromPayrollSnapshot = (
   effectivePeriodStart: Date,
   effectivePeriodEnd: Date,
   joinedDuringCycle: boolean,
+  exitedDuringCycle = false,
 ) => {
   const attendanceBreakdown = (payroll.attendanceBreakdown as any) ?? {};
   const advanceBreakdown = (payroll.advanceBreakdown as any) ?? {};
@@ -324,6 +362,8 @@ const buildPreviewFromPayrollSnapshot = (
       absentDays: toNumber(item.absentDays),
       missingDays: toNumber(item.missingDays),
       attendedDays: toNumber(item.attendedDays),
+      paidLeaveDays: toNumber(item.paidLeaveDays),
+      lopDays: toNumber(item.lopDays),
       perDaySalary: toNumber(item.perDaySalary),
       standardSalary: toNumber(item.standardSalary),
       otHours: toNumber(item.otHours),
@@ -367,6 +407,7 @@ const buildPreviewFromPayrollSnapshot = (
       effectivePeriodStart: formatDate(effectivePeriodStart),
       effectivePeriodEnd: formatDate(effectivePeriodEnd),
       joinedDuringCycle,
+      exitedDuringCycle,
     },
     attendanceSummary: {
       workingDays: toNumber(attendanceBreakdown.workingDays ?? payroll.workingDays),
@@ -378,6 +419,9 @@ const buildPreviewFromPayrollSnapshot = (
         attendanceBreakdown.attendedDays ??
           toNumber(payroll.presentDays) + toNumber(payroll.halfDays) * 0.5,
       ),
+      paidLeaveDays: toNumber(attendanceBreakdown.paidLeaveDays),
+      lopDays: toNumber(attendanceBreakdown.lopDays),
+      leaveAllocations: attendanceBreakdown.leaveAllocations ?? [],
       otTotalHours,
       otEarnings,
       lateMinutes,
@@ -387,6 +431,7 @@ const buildPreviewFromPayrollSnapshot = (
       effectivePeriodEnd: attendanceBreakdown.effectivePeriodEnd ??
         formatDate(effectivePeriodEnd),
       joinedDuringCycle,
+      exitedDuringCycle,
     },
     salaryBreakdown,
     advanceSummary: {
@@ -425,12 +470,24 @@ const buildPreviewFromPayrollSnapshot = (
         otEarnings: toNumber(item.otEarnings),
       })),
     },
+    complianceSummary: (payroll.statutoryBreakdown as any) ?? {
+      otherEarnings: toNumber(payroll.otherEarnings),
+      statutoryDeduction: toNumber(payroll.statutoryDeduction),
+      otherDeduction: toNumber(payroll.otherDeduction),
+      lines: [],
+      adjustments: [],
+      adjustmentIds: [],
+    },
     result: {
       standardSalary: toNumber(payroll.standardSalary),
       grossSalary: toNumber(payroll.grossSalary),
       otTotalHours,
       otHourlyRate,
       otEarnings,
+      baseGrossSalary: toNumber(payroll.grossSalary) - toNumber(payroll.otherEarnings),
+      otherEarnings: toNumber(payroll.otherEarnings),
+      statutoryDeduction: toNumber(payroll.statutoryDeduction),
+      otherDeduction: toNumber(payroll.otherDeduction),
       lateMinutes,
       lateDeduction,
       lateDeductionTotal: lateDeduction,
@@ -476,45 +533,61 @@ export class SalaryCalculationService {
       throw new Error("periodStart cannot be greater than periodEnd");
     }
 
-    const employee =
-      options.employee ??
-      (await SalaryCalculationRepository.findEmployee(data.employeeId));
-    timer.checkpoint("employee fetch");
+    const [employee, systemSetting] = await Promise.all([
+      options.employee
+        ? Promise.resolve(options.employee)
+        : SalaryCalculationRepository.findEmployee(data.employeeId, options.authUser),
+      SettingsService.getSystemSettingCached(),
+    ]);
+    timer.checkpoint("employee and product settings fetch");
 
     if (!employee) {
       throw new Error("Employee not found");
     }
 
-    if (options.authUser?.role === Role.USER && employee.id !== options.authUser.id) {
+    if (options.authUser && isSelfServiceRole(options.authUser.role) && employee.id !== options.authUser.id) {
       throw new AppError("You can preview only your own salary", 403);
     }
 
-    if (options.authUser?.role === Role.ADMIN && employee.role !== Role.USER) {
-      throw new AppError("ADMIN can preview salary only for USER employees", 403);
+    if (
+      options.authUser &&
+      !isSelfServiceRole(options.authUser.role) &&
+      employee.role === Role.SUPER_ADMIN
+    ) {
+      throw new AppError("Vendor identities do not have company salary", 403);
     }
 
     if (employee.status !== "ACTIVE") {
       throw new Error("Cannot calculate salary for inactive employee");
     }
 
+    if (
+      systemSetting.salaryStructureMode === "REQUIRED" &&
+      !employee.salaryStructureId
+    ) {
+      throw new AppError(
+        "Assign a salary structure to this employee before calculating payroll",
+        409,
+      );
+    }
+
     if (employee.joiningDate > periodEnd) {
       throw new Error("Employee joining date is after selected salary period");
     }
-
-    ensureDateOnOrAfterJoining({
-      date: periodStart,
-      joiningDate: employee.joiningDate,
-      action: "Salary calculation period start",
-    });
+    if (employee.exitDate && employee.exitDate < periodStart) {
+      throw new AppError("Employee exited before the selected salary period", 409);
+    }
 
     const {
       effectivePeriodStart,
       effectivePeriodEnd,
       joinedDuringCycle,
+      exitedDuringCycle,
     } = getEffectivePayrollPeriod({
       periodStart,
       periodEnd,
       joiningDate: employee.joiningDate,
+      exitDate: employee.exitDate,
     });
     const weeklyCarryInSunday = getWeeklyCarryInSunday({
       salaryType: employee.salaryType,
@@ -541,6 +614,7 @@ export class SalaryCalculationService {
         effectivePeriodStart,
         effectivePeriodEnd,
         joinedDuringCycle,
+        exitedDuringCycle,
       );
       timer.checkpoint("snapshot preview build");
       timer.end();
@@ -554,11 +628,14 @@ export class SalaryCalculationService {
       recalculationAdvanceBreakdown?.carryForwardApplied ?? null;
     const advanceDeductionMode =
       employee.advanceDeductionMode ?? AdvanceDeductionMode.AUTO;
+    const advancesEnabled = systemSetting.advancesEnabled ?? true;
 
     const [
       salaryHistories,
       attendanceRecords,
       workHourSettings,
+      approvedLeaves,
+      workCalendar,
       advances,
       pendingCarryForwards,
       unprocessedEarlierAdvances,
@@ -578,7 +655,20 @@ export class SalaryCalculationService {
         weeklyCarryInSunday ?? effectivePeriodStart,
         effectivePeriodEnd,
       ),
-      recalculationAdvanceBreakdown
+      SalaryCalculationRepository.getApprovedLeaves(
+        data.employeeId,
+        effectivePeriodStart,
+        effectivePeriodEnd,
+      ),
+      SalaryCalculationRepository.getWorkCalendar(
+        data.employeeId,
+        employee.locationId ?? null,
+        effectivePeriodStart,
+        effectivePeriodEnd,
+      ),
+      !advancesEnabled
+        ? Promise.resolve([])
+        : recalculationAdvanceBreakdown
         ? Promise.resolve(recalculationAdvanceBreakdown.advances ?? [])
         : advanceDeductionMode === AdvanceDeductionMode.MANUAL
           ? SalaryCalculationRepository.getOutstandingAdvances(
@@ -590,7 +680,9 @@ export class SalaryCalculationService {
               periodStart,
               periodEnd,
             ),
-      recalculationCarryForwardSummary
+      !advancesEnabled
+        ? Promise.resolve([])
+        : recalculationCarryForwardSummary
         ? Promise.resolve(
             recalculationCarryForwardSummary.pendingCarryForwards ?? [],
           )
@@ -600,7 +692,9 @@ export class SalaryCalculationService {
               data.employeeId,
               periodStart,
             ),
+      !advancesEnabled ||
       options.recalculationPayrollSnapshot ||
+      advancesEnabled &&
       advanceDeductionMode === AdvanceDeductionMode.MANUAL
         ? Promise.resolve([])
         : SalaryCalculationRepository.getUnprocessedEarlierAdvances(
@@ -618,6 +712,7 @@ export class SalaryCalculationService {
               periodEnd,
             )
         : Promise.resolve(null),
+      advancesEnabled &&
       advanceDeductionMode === AdvanceDeductionMode.MANUAL &&
       !recalculationAdvanceBreakdown
         ? SalaryCalculationRepository.getUnlockedManualDeductionsBefore(
@@ -670,14 +765,81 @@ export class SalaryCalculationService {
     );
 
     const salaryTimeline = [salaryBeforePeriod, ...salaryChangesInsidePeriod];
+    const getCalendarWorkingDates = (from: Date, to: Date) => {
+      const holidayDates = new Set(
+        workCalendar.holidays.map((holiday) => formatDate(holiday.date)),
+      );
+      const dates: string[] = [];
+      for (let cursor = new Date(from); cursor <= to; cursor = addDays(cursor, 1)) {
+        const day = new Date(cursor);
+        const assignment = workCalendar.assignments.find(
+          (item) =>
+            item.effectiveFrom <= day &&
+            (!item.effectiveTo || item.effectiveTo >= day),
+        );
+        const configuredOffDays = assignment?.shift.weeklyOffDays;
+        const weeklyOffDays = Array.isArray(configuredOffDays)
+          ? configuredOffDays.map(Number)
+          : [0];
+        const date = formatDate(day);
+        if (!weeklyOffDays.includes(day.getUTCDay()) && !holidayDates.has(date)) {
+          dates.push(date);
+        }
+      }
+      return dates;
+    };
     const cycleWorkingDays = Math.max(
-      getWorkingDatesBetween(periodStart, periodEnd).length,
+      getCalendarWorkingDates(periodStart, periodEnd).length,
       1,
     );
 
     const attendanceMap = new Map(
       attendanceRecords.map((item) => [formatDate(item.date), item]),
     );
+    const leaveMap = new Map<
+      string,
+      { paid: number; lop: number; requests: string[] }
+    >();
+    const leavePayrollAllocationMap = new Map<
+      string,
+      { leaveRequestId: string; paidDays: number; lopDays: number }
+    >();
+    for (const leave of approvedLeaves) {
+      const leaveDates = getCalendarWorkingDates(leave.fromDate, leave.toDate);
+      const requestedDays = Math.max(Number(leave.days), 0);
+      const dayValue = leaveDates.length
+        ? Math.min(requestedDays / leaveDates.length, 1)
+        : 0;
+      const paidRatio = requestedDays > 0
+        ? Math.min(Number(leave.paidDays) / requestedDays, 1)
+        : 0;
+      for (const date of leaveDates) {
+        if (
+          date < formatDate(effectivePeriodStart) ||
+          date > formatDate(effectivePeriodEnd)
+        ) continue;
+        const current = leaveMap.get(date) || { paid: 0, lop: 0, requests: [] };
+        const capacity = Math.max(1 - current.paid - current.lop, 0);
+        const paid = Math.min(roundMoney(dayValue * paidRatio), capacity);
+        const lop = Math.min(
+          roundMoney(dayValue - paid),
+          Math.max(capacity - paid, 0),
+        );
+        leaveMap.set(date, {
+          paid: roundMoney(current.paid + paid),
+          lop: roundMoney(current.lop + lop),
+          requests: [...current.requests, leave.id],
+        });
+        const allocation = leavePayrollAllocationMap.get(leave.id) || {
+          leaveRequestId: leave.id,
+          paidDays: 0,
+          lopDays: 0,
+        };
+        allocation.paidDays = roundMoney(allocation.paidDays + paid);
+        allocation.lopDays = roundMoney(allocation.lopDays + lop);
+        leavePayrollAllocationMap.set(leave.id, allocation);
+      }
+    }
 
     const segments = [];
 
@@ -697,13 +859,15 @@ export class SalaryCalculationService {
         ? addDays(nextSalary.effectiveFrom, -1)
         : effectivePeriodEnd;
 
-      const workingDates = getWorkingDatesBetween(segmentStart, segmentEnd);
+      const workingDates = getCalendarWorkingDates(segmentStart, segmentEnd);
 
       let presentDays = 0;
       let absentDays = 0;
       let halfDays = 0;
       let missingDays = 0;
       let attendedDays = 0;
+      let paidLeaveDays = 0;
+      let lopDays = 0;
       let otHours = 0;
       let otEarnings = 0;
       let otWeightedRateTotal = 0;
@@ -713,16 +877,24 @@ export class SalaryCalculationService {
       for (const formattedDate of workingDates) {
         const attendance = attendanceMap.get(formattedDate);
         const status = attendance?.status;
+        const leave = leaveMap.get(formattedDate);
 
         if (status === AttendanceStatus.PRESENT) presentDays += 1;
         else if (status === AttendanceStatus.HALF_DAY) halfDays += 1;
         else if (status === AttendanceStatus.ABSENT) absentDays += 1;
+        else if (leave && leave.paid + leave.lop > 0) {
+          paidLeaveDays = roundMoney(paidLeaveDays + leave.paid);
+          lopDays = roundMoney(lopDays + leave.lop);
+          absentDays = roundMoney(absentDays + leave.lop);
+        }
         else {
           missingDays += 1;
           missingDates.push(formattedDate);
         }
 
-        attendedDays += getAttendanceValue(status);
+        attendedDays = roundMoney(
+          attendedDays + getAttendanceValue(status) + (!attendance && leave ? leave.paid : 0),
+        );
 
         const dailyLateMinutes = Number((attendance as any)?.lateMinutes ?? 0);
         if (dailyLateMinutes > 0) {
@@ -821,6 +993,8 @@ export class SalaryCalculationService {
         absentDays,
         missingDays,
         attendedDays,
+        paidLeaveDays,
+        lopDays,
         perDaySalary: roundMoney(perDaySalary),
         standardSalary: segmentGrossSalary,
         otHours,
@@ -829,6 +1003,11 @@ export class SalaryCalculationService {
         lateMinutes,
         lateDeduction,
         grossSalary: roundMoney(segmentGrossSalary + otEarnings),
+        salaryStructure: buildSalaryStructureSnapshot(
+          employee.salaryStructure,
+          Number(salary.salaryAmount),
+          segmentGrossSalary,
+        ),
       });
     }
     timer.checkpoint("calculation loop");
@@ -851,6 +1030,12 @@ export class SalaryCalculationService {
     const attendedDays = segments.reduce(
       (sum, item) => sum + item.attendedDays,
       0,
+    );
+    const paidLeaveDays = roundMoney(
+      segments.reduce((sum, item) => sum + item.paidLeaveDays, 0),
+    );
+    const lopDays = roundMoney(
+      segments.reduce((sum, item) => sum + item.lopDays, 0),
     );
 
     const standardSalary = roundMoney(
@@ -925,8 +1110,17 @@ export class SalaryCalculationService {
     if (!data.lateDeductionAllocation && savedLateDeductionTotal > 0) {
       lateDeduction = savedLateDeductionTotal;
     }
+    const baseGrossSalary = roundMoney(standardSalary + otEarnings);
+    const complianceSummary = await CompliancePayrollService.calculate({
+      employeeId: employee.id,
+      standardSalary,
+      baseGrossSalary,
+      periodStart,
+      periodEnd,
+      adjustmentPayrollId: options.recalculationPayrollSnapshot?.id,
+    });
     const grossSalary = roundMoney(
-      standardSalary + otEarnings,
+      baseGrossSalary + complianceSummary.otherEarnings,
     );
     const manualOutstandingTotal = roundMoney(
       effectiveAdvances.reduce(
@@ -1060,7 +1254,11 @@ export class SalaryCalculationService {
 
     carryForwardApplied = roundMoney(carryForwardApplied);
     const totalDeduction = roundMoney(
-      advanceDeduction + carryForwardApplied + lateDeductionFromSalary,
+      advanceDeduction +
+        carryForwardApplied +
+        lateDeductionFromSalary +
+        complianceSummary.statutoryDeduction +
+        complianceSummary.otherDeduction,
     );
     const rawFinalSalary = roundMoney(grossSalary - totalDeduction);
     const finalSalary =
@@ -1081,6 +1279,7 @@ export class SalaryCalculationService {
         effectivePeriodStart: formatDate(effectivePeriodStart),
         effectivePeriodEnd: formatDate(effectivePeriodEnd),
         joinedDuringCycle,
+        exitedDuringCycle,
       },
       attendanceSummary: {
         workingDays: totalWorkingDays,
@@ -1089,6 +1288,9 @@ export class SalaryCalculationService {
         absentDays,
         missingDays,
         attendedDays,
+        paidLeaveDays,
+        lopDays,
+        leaveAllocations: [...leavePayrollAllocationMap.values()],
         otTotalHours,
         otEarnings,
         lateMinutes,
@@ -1096,6 +1298,7 @@ export class SalaryCalculationService {
         effectivePeriodStart: formatDate(effectivePeriodStart),
         effectivePeriodEnd: formatDate(effectivePeriodEnd),
         joinedDuringCycle,
+        exitedDuringCycle,
       },
       salaryBreakdown: segments,
       advanceSummary: {
@@ -1130,12 +1333,17 @@ export class SalaryCalculationService {
           lateDeduction: item.lateDeduction,
         })),
       },
+      complianceSummary,
       result: {
         standardSalary,
         grossSalary,
         otTotalHours,
         otHourlyRate,
         otEarnings,
+        baseGrossSalary,
+        otherEarnings: complianceSummary.otherEarnings,
+        statutoryDeduction: complianceSummary.statutoryDeduction,
+        otherDeduction: complianceSummary.otherDeduction,
         lateMinutes,
         lateDeduction,
         lateDeductionTotal: lateDeduction,
@@ -1170,7 +1378,7 @@ export class SalaryCalculationService {
       periodEnd: string;
       lateDeductionAllocation?: LateDeductionAllocationInput;
     }>;
-  }, options: { authUser?: { id: string; role: Role } } = {}) {
+  }, options: { authUser?: SalaryPreviewOptions["authUser"] } = {}) {
     const results: Array<{
       id?: string;
       employeeId: string;
@@ -1252,7 +1460,7 @@ export class SalaryCalculationService {
       lateMinutes?: number;
       lateDate?: string;
     }>;
-  }, options: { authUser?: { id: string; role: Role } } = {}) {
+  }, options: { authUser?: SalaryPreviewOptions["authUser"] } = {}) {
     const employees =
       await SalaryCalculationRepository.findEmployeesForPreviewScope({
         employeeIds: data.employeeIds,

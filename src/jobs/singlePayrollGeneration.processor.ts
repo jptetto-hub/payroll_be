@@ -6,6 +6,7 @@ import {
 import { SchedulerRepository } from "../modules/scheduler/scheduler.repository";
 import { PayrollService } from "../modules/payroll/payroll.service";
 import type { LateDeductionAllocationInput } from "../modules/salary-calculation/salary-calculation.service";
+import { readPrisma } from "../config/prisma";
 
 type SinglePayrollGenerationJob = {
   runId: string;
@@ -27,6 +28,12 @@ export class SinglePayrollGenerationProcessor {
     });
 
     try {
+      const accessScopes = data.appUserId
+        ? await readPrisma.appUserScopeAssignment.findMany({
+            where: { userId: data.appUserId },
+            select: { scopeType: true, scopeId: true },
+          })
+        : [];
       const result = await PayrollService.generate(
         {
           employeeId: data.employeeId,
@@ -37,6 +44,7 @@ export class SinglePayrollGenerationProcessor {
         {
           id: data.userId,
           role: data.currentUserRole,
+          accessScopes,
         },
         {
           userId: data.userId,

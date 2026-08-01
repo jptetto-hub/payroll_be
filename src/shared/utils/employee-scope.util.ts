@@ -1,20 +1,77 @@
-import { Role } from "@prisma/client";
+import { AccessScopeType, Prisma, Role } from "@prisma/client";
 import { AppError } from "./app-error";
+import {
+  isSelfServiceRole,
+  tenantManagedRoles,
+} from "../security/role-policy";
+import { readPrisma } from "../../config/prisma";
 
 type EmployeeScopeParams = {
   authUser: {
     id: string;
     role: Role;
+    accessScopes?: Array<{
+      scopeType: AccessScopeType;
+      scopeId: string;
+    }>;
   };
   employeeId?: string | undefined;
+};
+
+export const assertEmployeeInScope = async (
+  authUser: EmployeeScopeParams["authUser"],
+  employeeId: string,
+) => {
+  const employee = await readPrisma.employee.findFirst({
+    where: resolveEmployeeScope({ authUser, employeeId }).employeeWhere,
+    select: { id: true },
+  });
+  if (!employee) {
+    throw new AppError("Employee is outside your assigned organization scope", 403);
+  }
 };
 
 export const resolveEmployeeScope = ({
   authUser,
   employeeId,
 }: EmployeeScopeParams) => {
+  const organizationScope = (): Prisma.EmployeeWhereInput => {
+    const base: Prisma.EmployeeWhereInput = {
+      role: { in: tenantManagedRoles },
+    };
+    const accessScopes = authUser.accessScopes ?? [];
+
+    if (
+      authUser.role === Role.ADMIN ||
+      authUser.role === Role.SUPER_ADMIN ||
+      accessScopes.length === 0 ||
+      accessScopes.some((scope) => scope.scopeType === AccessScopeType.COMPANY)
+    ) {
+      return base;
+    }
+
+    const scopeClauses: Prisma.EmployeeWhereInput[] = accessScopes.map(
+      (scope) => {
+        if (scope.scopeType === AccessScopeType.BRANCH) {
+          return { branchId: scope.scopeId };
+        }
+        if (scope.scopeType === AccessScopeType.DEPARTMENT) {
+          return { departmentId: scope.scopeId };
+        }
+        if (scope.scopeType === AccessScopeType.LOCATION) {
+          return { locationId: scope.scopeId };
+        }
+        return { id: authUser.id };
+      },
+    );
+
+    return {
+      AND: [base, { OR: scopeClauses }],
+    };
+  };
+
   if (!employeeId) {
-    if (authUser.role === Role.USER) {
+    if (isSelfServiceRole(authUser.role)) {
       return {
         directEmployeeId: authUser.id,
         employeeWhere: {
@@ -23,46 +80,29 @@ export const resolveEmployeeScope = ({
       };
     }
 
-    if (authUser.role === Role.ADMIN) {
-      return {
-        employeeWhere: {
-          role: Role.USER,
-        },
-      };
-    }
-
     return {
-      employeeWhere: {},
+      employeeWhere: organizationScope(),
     };
   }
 
   if (employeeId === "all") {
-    if (authUser.role === Role.USER) {
-      throw new AppError("USER cannot access all employees data", 403);
-    }
-
-    if (authUser.role === Role.ADMIN) {
-      return {
-        employeeWhere: {
-          role: Role.USER,
-        },
-      };
+    if (isSelfServiceRole(authUser.role)) {
+      throw new AppError("Employee users cannot access all employees data", 403);
     }
 
     return {
-      employeeWhere: {},
+      employeeWhere: organizationScope(),
     };
   }
 
-  if (authUser.role === Role.USER && employeeId !== authUser.id) {
+  if (isSelfServiceRole(authUser.role) && employeeId !== authUser.id) {
     throw new AppError("You can access only your own data", 403);
   }
 
-  if (authUser.role === Role.ADMIN) {
+  if (!isSelfServiceRole(authUser.role)) {
     return {
       employeeWhere: {
-        id: employeeId,
-        role: Role.USER,
+        AND: [organizationScope(), { id: employeeId }],
       },
     };
   }

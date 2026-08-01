@@ -1,11 +1,7 @@
-import { Role, SalaryType, EmployeeStatus } from "@prisma/client";
-import bcrypt from "bcryptjs";
 import { prisma } from "../src/config/prisma";
 
 const systemRoles = [
-  ["SUPER_ADMIN", "Super Admin", "Full system access."],
   ["ADMIN", "Admin", "Existing administrator role with operational access."],
-  ["USER", "User", "Legacy employee self-service role."],
   ["HR_MANAGER", "HR Manager", "Employee profile and attendance workflow access."],
   ["ATTENDANCE_MANAGER", "Attendance Manager", "Attendance operations access."],
   ["PAYROLL_MANAGER", "Payroll Manager", "Payroll and salary operations access."],
@@ -64,54 +60,49 @@ const actionPermissions = [
   ["user.deactivate", "user", "deactivate"],
   ["user.reset_password", "user", "reset_password"],
   ["role.manage", "role", "manage"],
+  ["role.view", "role", "view"],
+  ["role.assign", "role", "assign"],
   ["permission.manage", "permission", "manage"],
   ["settings.manage", "settings", "manage"],
   ["backup.manage", "backup", "manage"],
   ["scheduler.manage", "scheduler", "manage"],
+  ["company.view", "company", "view"],
+  ["company.manage", "company", "manage"],
+  ["salary_structure.view", "salary_structure", "view"],
+  ["salary_structure.manage", "salary_structure", "manage"],
+  ["organization.scope.manage", "organization", "scope_manage"],
+  ["shift.manage", "shift", "manage"],
+  ["leave.view", "leave", "view"],
+  ["leave.request", "leave", "request"],
+  ["leave.manage", "leave", "manage"],
+  ["attendance.request", "attendance", "request"],
+  ["attendance.punch.import", "attendance", "punch_import"],
+  ["compliance.manage", "compliance", "manage"],
+  ["pay_adjustment.manage", "pay_adjustment", "manage"],
+  ["bank_payment.manage", "bank_payment", "manage"],
+  ["enterprise.view", "enterprise", "view"],
+  ["tax_declaration.view_own", "tax_declaration", "view_own"],
+  ["tax_declaration.submit", "tax_declaration", "submit"],
+  ["tax_declaration.manage", "tax_declaration", "manage"],
+  ["benefit.view", "benefit", "view"],
+  ["benefit.elect", "benefit", "elect"],
+  ["benefit.manage", "benefit", "manage"],
+  ["contractor.manage", "contractor", "manage"],
+  ["contractor_payment.manage", "contractor_payment", "manage"],
+  ["approval.view_own", "approval", "view_own"],
+  ["approval.review", "approval", "review"],
+  ["approval.manage", "approval", "manage"],
+  ["integration.manage", "integration", "manage"],
+  ["integration.run", "integration", "run"],
+  ["document_delivery.manage", "document_delivery", "manage"],
+  ["compliance.artifact.manage", "compliance", "artifact_manage"],
+  ["attendance.punch.reconcile", "attendance", "punch_reconcile"],
 ] as const;
 
 const rolePermissionKeys: Record<string, string[]> = {
-  ADMIN: [
-    "dashboard.view",
-    "employee.view",
-    "employee.create",
-    "employee.edit",
-    "employee.deactivate",
-    "attendance.view_all",
-    "attendance.create",
-    "attendance.edit",
-    "attendance.approve",
-    "attendance.reject",
-    "attendance.lock",
-    "salary.view",
-    "salary.create",
-    "advance.view",
-    "advance.view_all",
-    "advance.create",
-    "advance.edit",
-    "advance.approve",
-    "payroll.view",
-    "payroll.generate",
-    "payslip.view",
-    "payslip.view_all",
-    "payslip.download",
-    "payslip.generate",
-    "ledger.view",
-    "ledger.view_all",
-    "ledger.export",
-    "report.view",
-    "report.export",
-    "audit.view",
-    "settings.manage",
-  ],
-  USER: [
-    "dashboard.view",
-    "attendance.view_own",
-    "advance.view",
-    "payslip.view",
-    "payslip.download",
-    "ledger.view",
-  ],
+  ADMIN: actionPermissions
+    .map(([key]) => key)
+    .filter((key) => key !== "backup.manage" && key !== "company.manage"),
   EMPLOYEE_USER: [
     "dashboard.view",
     "attendance.view_own",
@@ -119,6 +110,15 @@ const rolePermissionKeys: Record<string, string[]> = {
     "payslip.view",
     "payslip.download",
     "ledger.view",
+    "leave.view",
+    "leave.request",
+    "attendance.request",
+    "enterprise.view",
+    "tax_declaration.view_own",
+    "tax_declaration.submit",
+    "benefit.view",
+    "benefit.elect",
+    "approval.view_own",
   ],
   HR_MANAGER: [
     "dashboard.view",
@@ -131,6 +131,17 @@ const rolePermissionKeys: Record<string, string[]> = {
     "attendance.edit",
     "attendance.approve",
     "attendance.reject",
+    "company.view",
+    "salary_structure.view",
+    "organization.scope.manage",
+    "shift.manage",
+    "leave.view",
+    "leave.manage",
+    "enterprise.view",
+    "tax_declaration.manage",
+    "benefit.manage",
+    "approval.review",
+    "document_delivery.manage",
   ],
   ATTENDANCE_MANAGER: [
     "dashboard.view",
@@ -139,6 +150,11 @@ const rolePermissionKeys: Record<string, string[]> = {
     "attendance.edit",
     "attendance.approve",
     "attendance.reject",
+    "shift.manage",
+    "leave.view",
+    "attendance.punch.import",
+    "attendance.punch.reconcile",
+    "approval.review",
   ],
   PAYROLL_MANAGER: [
     "dashboard.view",
@@ -161,6 +177,20 @@ const rolePermissionKeys: Record<string, string[]> = {
     "ledger.view_all",
     "report.view",
     "report.export",
+    "company.view",
+    "salary_structure.view",
+    "leave.view",
+    "pay_adjustment.manage",
+    "compliance.manage",
+    "enterprise.view",
+    "tax_declaration.manage",
+    "benefit.manage",
+    "contractor.manage",
+    "contractor_payment.manage",
+    "approval.review",
+    "integration.run",
+    "document_delivery.manage",
+    "compliance.artifact.manage",
   ],
   ACCOUNTANT: [
     "dashboard.view",
@@ -178,6 +208,21 @@ const rolePermissionKeys: Record<string, string[]> = {
     "ledger.export",
     "report.view",
     "report.export",
+    "company.view",
+    "salary_structure.view",
+    "compliance.manage",
+    "pay_adjustment.manage",
+    "bank_payment.manage",
+    "enterprise.view",
+    "tax_declaration.manage",
+    "benefit.manage",
+    "contractor.manage",
+    "contractor_payment.manage",
+    "approval.review",
+    "integration.manage",
+    "integration.run",
+    "document_delivery.manage",
+    "compliance.artifact.manage",
   ],
   MANAGEMENT_VIEWER: [
     "dashboard.view",
@@ -186,30 +231,13 @@ const rolePermissionKeys: Record<string, string[]> = {
     "ledger.view",
     "ledger.view_all",
     "report.view",
+    "company.view",
+    "salary_structure.view",
+    "enterprise.view",
   ],
 };
 
 async function main() {
-  const password = await bcrypt.hash("Admin@123", 10);
-
-  const superAdmin = await prisma.employee.upsert({
-    where: { phone: "9597224123" },
-    update: {},
-    create: {
-      employeeCode: "EMP001",
-      name: "Jayaprakash Srinivasan",
-      email: "jp13288@gmail.com",
-      phone: "9597224123",
-      password,
-      designation: "CEO",
-      department: "Management",
-      joiningDate: new Date(),
-      salaryType: SalaryType.MONTHLY,
-      status: EmployeeStatus.ACTIVE,
-      role: Role.SUPER_ADMIN,
-    },
-  });
-
   await prisma.systemSetting.upsert({
     where: { id: "default-settings" },
     update: {},
@@ -268,10 +296,7 @@ async function main() {
   });
 
   for (const roleDefinition of roleDefinitions) {
-    const keys =
-      roleDefinition.code === "SUPER_ADMIN"
-        ? actionPermissions.map(([key]) => key)
-        : rolePermissionKeys[roleDefinition.code] ?? [];
+    const keys = rolePermissionKeys[roleDefinition.code] ?? [];
 
     for (const key of keys) {
       const permissionId = permissionsByKey.get(key);
@@ -294,48 +319,7 @@ async function main() {
     }
   }
 
-  const superAdminUser = await prisma.appUser.upsert({
-    where: { phone: superAdmin.phone },
-    update: {
-      employeeId: superAdmin.id,
-      name: superAdmin.name,
-      email: superAdmin.email,
-      password: superAdmin.password,
-      status: superAdmin.status,
-      legacyRole: superAdmin.role,
-    },
-    create: {
-      employeeId: superAdmin.id,
-      name: superAdmin.name,
-      email: superAdmin.email,
-      phone: superAdmin.phone,
-      password: superAdmin.password,
-      status: superAdmin.status,
-      legacyRole: superAdmin.role,
-    },
-  });
-
-  const superAdminRole = await prisma.roleDefinition.findUnique({
-    where: { code: "SUPER_ADMIN" },
-  });
-
-  if (superAdminRole) {
-    await prisma.userRoleAssignment.upsert({
-      where: {
-        userId_roleId: {
-          userId: superAdminUser.id,
-          roleId: superAdminRole.id,
-        },
-      },
-      update: {},
-      create: {
-        userId: superAdminUser.id,
-        roleId: superAdminRole.id,
-      },
-    });
-  }
-
-  console.log("Seed completed:", superAdmin.email);
+  console.log("Tenant roles, permissions, and settings seeded. No user identity was created.");
 }
 
 main()

@@ -4,6 +4,7 @@ import { SchedulerService } from "./scheduler.service";
 import { AuditLogService } from "../audit-logs/audit-log.service";
 import { SchedulerRepository } from "./scheduler.repository";
 import { payrollSchedulerQueue } from "../../jobs/payrollScheduler.queue";
+import { requireTenantSlugForJob } from "../../jobs/job-tenant";
 
 export class SchedulerController {
   static async manualAdvanceReminders(
@@ -77,6 +78,7 @@ export class SchedulerController {
           "manual-payroll-run",
           {
             runId: run.id,
+            tenantSlug: requireTenantSlugForJob(),
             triggeredBy: req.user.id,
             triggeredByType: "MANUAL",
             salaryTypes,

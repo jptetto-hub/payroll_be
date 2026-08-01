@@ -11,6 +11,10 @@ export interface AuditRequestMeta {
   sessionId?: string;
   method?: string;
   path?: string;
+  actorType?: "TENANT_USER" | "VENDOR_SUPPORT" | "SYSTEM";
+  externalActorId?: string;
+  actorDisplayName?: string;
+  supportSessionId?: string;
 }
 
 const auditContext = new AsyncLocalStorage<AuditRequestMeta>();

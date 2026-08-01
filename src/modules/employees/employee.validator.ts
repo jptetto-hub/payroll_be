@@ -28,13 +28,18 @@ export const createEmployeeSchema = z.object({
     department: z.string().min(2).max(80),
     departmentId: z.string().uuid().optional().nullable(),
     designationId: z.string().uuid().optional().nullable(),
+    branchId: z.string().uuid().optional().nullable(),
+    locationId: z.string().uuid().optional().nullable(),
+    managerId: z.string().uuid().optional().nullable(),
     joiningDate: z.string().datetime(),
+    exitDate: z.string().datetime().optional().nullable(),
 
     salaryType: z.nativeEnum(SalaryType),
     advanceDeductionMode: z
       .nativeEnum(AdvanceDeductionMode)
       .default(AdvanceDeductionMode.AUTO),
-    role: z.nativeEnum(Role).default(Role.USER),
+    salaryStructureId: z.string().uuid().optional().nullable(),
+    role: z.nativeEnum(Role).default(Role.EMPLOYEE_USER),
 
     profileImage: z.string().url().optional(),
   }),
@@ -45,16 +50,22 @@ export const updateEmployeeSchema = z.object({
     name: z.string().min(2).max(80).optional(),
     email: optionalEmailSchema,
     phone: phoneSchema.optional(),
+    password: z.string().min(6).max(50).optional(),
 
     address: z.string().max(250).optional(),
     designation: z.string().min(2).max(80).optional(),
     department: z.string().min(2).max(80).optional(),
     departmentId: z.string().uuid().optional().nullable(),
     designationId: z.string().uuid().optional().nullable(),
+    branchId: z.string().uuid().optional().nullable(),
+    locationId: z.string().uuid().optional().nullable(),
+    managerId: z.string().uuid().optional().nullable(),
     joiningDate: z.string().datetime().optional(),
+    exitDate: z.string().datetime().optional().nullable(),
 
     salaryType: z.nativeEnum(SalaryType).optional(),
     advanceDeductionMode: z.nativeEnum(AdvanceDeductionMode).optional(),
+    salaryStructureId: z.string().uuid().optional().nullable(),
     profileImage: z.string().url().optional(),
   }),
 });

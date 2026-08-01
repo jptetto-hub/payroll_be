@@ -72,29 +72,20 @@ export class MaintenanceService {
           deviceInfo: log.deviceInfo,
           requestId: log.requestId,
           sessionId: log.sessionId,
+          actorType: log.actorType,
+          externalActorId: log.externalActorId,
+          actorDisplayName: log.actorDisplayName,
+          supportSessionId: log.supportSessionId,
+          previousHash: log.previousHash,
+          entryHash: log.entryHash,
           originalCreatedAt: log.createdAt,
         })),
         skipDuplicates: true,
       });
 
-      if (!AUDIT_LOG_DELETE_ARCHIVED_ENABLED) {
-        return {
-          archived: archived.count,
-          deleted: 0,
-        };
-      }
-
-      const deleted = await tx.auditLog.deleteMany({
-        where: {
-          id: {
-            in: oldLogs.map((log) => log.id),
-          },
-        },
-      });
-
       return {
         archived: archived.count,
-        deleted: deleted.count,
+        deleted: 0,
       };
     });
 
@@ -136,36 +127,14 @@ export class MaintenanceService {
   }
 
   static async deleteOldAuditLogs(retentionDays: number) {
-    const cutoffDate = daysAgo(retentionDays);
-    const [activeLogs, archivedLogs] = await prisma.$transaction([
-      prisma.auditLog.deleteMany({
-        where: { createdAt: { lt: cutoffDate } },
-      }),
-      prisma.auditLogArchive.deleteMany({
-        where: { originalCreatedAt: { lt: cutoffDate } },
-      }),
-    ]);
-
-    return {
-      deletedActiveLogs: activeLogs.count,
-      deletedArchivedLogs: archivedLogs.count,
-      retentionDays,
-      cutoffDate,
-    };
+    throw new AppError(
+      `Audit logs are immutable and cannot be deleted (requested retention: ${retentionDays} days)`,
+      409,
+    );
   }
 
   static async deleteAllAuditLogs() {
-    const [activeLogs, archivedLogs] = await prisma.$transaction([
-      prisma.auditLog.deleteMany(),
-      prisma.auditLogArchive.deleteMany(),
-    ]);
-
-    return {
-      deletedActiveLogs: activeLogs.count,
-      deletedArchivedLogs: archivedLogs.count,
-      retentionDays: 0,
-      policy: "DELETE_ALL",
-    };
+    throw new AppError("Audit logs are immutable and cannot be deleted", 409);
   }
 
   static async deleteAllCompletedSchedulerRuns() {
@@ -204,14 +173,12 @@ export class MaintenanceService {
       ? setting.schedulerRetentionDays
       : 15;
     const [auditLogs, schedulerRuns] = await Promise.all([
-      auditRetentionDays === 0
-        ? this.deleteAllAuditLogs()
-        : auditRetentionDays
-          ? this.deleteOldAuditLogs(auditRetentionDays)
-        : Promise.resolve({
-            skipped: true,
-            reason: "Audit log retention is not configured",
-          }),
+      Promise.resolve({
+        skipped: true,
+        retained: true,
+        configuredRetentionDays: auditRetentionDays,
+        reason: "Audit logs are append-only and protected by an immutable database trigger",
+      }),
       schedulerRetentionDays === 0
         ? this.deleteAllCompletedSchedulerRuns()
         : schedulerRetentionDays

@@ -1,10 +1,21 @@
 import { prisma } from "../../config/prisma";
-import { PayrollStatus, Role } from "@prisma/client";
+import { AccessScopeType, PayrollStatus, Role } from "@prisma/client";
+import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
 
 export class SalaryCalculationRepository {
-  static findEmployee(employeeId: string) {
-    return prisma.employee.findUnique({
-      where: { id: employeeId },
+  static findEmployee(
+    employeeId: string,
+    authUser?: {
+      id: string;
+      role: Role;
+      accessScopes?: Array<{ scopeType: AccessScopeType; scopeId: string }>;
+    },
+  ) {
+    const employeeWhere = authUser
+      ? resolveEmployeeScope({ authUser, employeeId }).employeeWhere
+      : { id: employeeId };
+    return prisma.employee.findFirst({
+      where: employeeWhere,
       select: {
         id: true,
         employeeCode: true,
@@ -13,24 +24,59 @@ export class SalaryCalculationRepository {
         status: true,
         salaryType: true,
         advanceDeductionMode: true,
+        salaryStructureId: true,
+        salaryStructure: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            components: {
+              orderBy: [{ displayOrder: "asc" }, { name: "asc" }],
+              select: {
+                id: true,
+                parentId: true,
+                code: true,
+                name: true,
+                componentType: true,
+                calculationType: true,
+                value: true,
+                displayOrder: true,
+                isTaxable: true,
+                affectsGross: true,
+                affectsNet: true,
+              },
+            },
+          },
+        },
         joiningDate: true,
+        locationId: true,
+        exitDate: true,
       },
     });
   }
 
   static findEmployeesForPreviewScope(params: {
     employeeIds?: string[];
-    authUser?: { id: string; role: Role };
+    authUser?: {
+      id: string;
+      role: Role;
+      accessScopes?: Array<{ scopeType: AccessScopeType; scopeId: string }>;
+    };
   }) {
     const employeeIds = params.employeeIds ?? [];
     const authUser = params.authUser;
 
+    const employeeScope = authUser
+      ? resolveEmployeeScope({ authUser }).employeeWhere
+      : {};
+
     return prisma.employee.findMany({
       where: {
-        status: "ACTIVE",
-        ...(employeeIds.length > 0 ? { id: { in: employeeIds } } : {}),
-        ...(authUser?.role === Role.USER ? { id: authUser.id } : {}),
-        ...(authUser?.role === Role.ADMIN ? { role: Role.USER } : {}),
+        AND: [
+          { status: "ACTIVE" },
+          employeeScope,
+          ...(employeeIds.length > 0 ? [{ id: { in: employeeIds } }] : []),
+        ],
       },
       select: {
         id: true,
@@ -40,7 +86,33 @@ export class SalaryCalculationRepository {
         status: true,
         salaryType: true,
         advanceDeductionMode: true,
+        salaryStructureId: true,
+        salaryStructure: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            components: {
+              orderBy: [{ displayOrder: "asc" }, { name: "asc" }],
+              select: {
+                id: true,
+                parentId: true,
+                code: true,
+                name: true,
+                componentType: true,
+                calculationType: true,
+                value: true,
+                displayOrder: true,
+                isTaxable: true,
+                affectsGross: true,
+                affectsNet: true,
+              },
+            },
+          },
+        },
         joiningDate: true,
+        locationId: true,
+        exitDate: true,
       },
       orderBy: {
         employeeCode: "asc",
@@ -100,6 +172,57 @@ export class SalaryCalculationRepository {
         date: "asc",
       },
     });
+  }
+
+  static getApprovedLeaves(employeeId: string, periodStart: Date, periodEnd: Date) {
+    return prisma.leaveRequest.findMany({
+      where: {
+        employeeId,
+        status: "APPROVED",
+        fromDate: { lte: periodEnd },
+        toDate: { gte: periodStart },
+      },
+      select: {
+        id: true,
+        fromDate: true,
+        toDate: true,
+        days: true,
+        paidDays: true,
+        lopDays: true,
+        leaveType: { select: { code: true, name: true, paid: true } },
+      },
+      orderBy: { fromDate: "asc" },
+    });
+  }
+
+  static async getWorkCalendar(
+    employeeId: string,
+    locationId: string | null,
+    periodStart: Date,
+    periodEnd: Date,
+  ) {
+    const [holidays, assignments] = await Promise.all([
+      prisma.holiday.findMany({
+        where: {
+          isActive: true,
+          optional: false,
+          date: { gte: periodStart, lte: periodEnd },
+          OR: [{ locationId: null }, ...(locationId ? [{ locationId }] : [])],
+        },
+        select: { date: true },
+      }),
+      prisma.shiftAssignment.findMany({
+        where: {
+          employeeId,
+          effectiveFrom: { lte: periodEnd },
+          OR: [{ effectiveTo: null }, { effectiveTo: { gte: periodStart } }],
+          shift: { isActive: true },
+        },
+        include: { shift: true },
+        orderBy: { effectiveFrom: "desc" },
+      }),
+    ]);
+    return { holidays, assignments };
   }
 
   static findActivePayrollSnapshot(

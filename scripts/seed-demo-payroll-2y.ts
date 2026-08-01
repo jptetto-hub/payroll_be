@@ -18,8 +18,6 @@ import { buildActivePayrollKey } from "../src/utils/payrollKey";
 
 const EMPLOYEE_COUNT = Number(process.env.SEED_DEMO_EMPLOYEE_COUNT || 50);
 const PASSWORD = process.env.SEED_PASSWORD || "Password@123";
-const SUPER_ADMIN_PHONE = process.env.SEED_SUPER_ADMIN_PHONE || "9999999999";
-const SUPER_ADMIN_CODE = process.env.SEED_SUPER_ADMIN_CODE || "SUPERADMIN";
 const EMPLOYEE_PREFIX = process.env.SEED_DEMO_EMPLOYEE_PREFIX || "DEMO";
 const START_DATE = toUtcDate(
   new Date(process.env.SEED_DEMO_START_DATE || "2024-06-01T00:00:00.000Z"),
@@ -361,25 +359,6 @@ async function resetExistingDemoData() {
 async function seedEmployees(passwordHash: string) {
   const now = new Date();
 
-  await prisma.employee.upsert({
-    where: { phone: SUPER_ADMIN_PHONE },
-    update: {
-      password: passwordHash,
-      role: Role.SUPER_ADMIN,
-      status: EmployeeStatus.ACTIVE,
-    },
-    create: {
-      employeeCode: SUPER_ADMIN_CODE,
-      name: "Demo Super Admin",
-      phone: SUPER_ADMIN_PHONE,
-      password: passwordHash,
-      role: Role.SUPER_ADMIN,
-      salaryType: SalaryType.MONTHLY,
-      status: EmployeeStatus.ACTIVE,
-      joiningDate: START_DATE,
-    },
-  });
-
   await prisma.employee.createMany({
     data: Array.from({ length: EMPLOYEE_COUNT }, (_, index) => {
       const employeeNumber = index + 1;
@@ -391,7 +370,7 @@ async function seedEmployees(passwordHash: string) {
         name: `Demo Employee ${employeeNumber}`,
         phone: `7${pad(employeeNumber, 9)}`,
         password: passwordHash,
-        role: Role.USER,
+        role: Role.EMPLOYEE_USER,
         salaryType,
         status: EmployeeStatus.ACTIVE,
         joiningDate: START_DATE,
@@ -1035,8 +1014,8 @@ async function main() {
       (employee) => employee.salaryType === SalaryType.WEEKLY,
     ).length,
     months: MONTH_COUNT,
-    loginPhone: SUPER_ADMIN_PHONE,
-    loginPassword: PASSWORD,
+    employeePassword: PASSWORD,
+    note: "Use a company Admin created through the vendor Admin Portal",
   });
 }
 

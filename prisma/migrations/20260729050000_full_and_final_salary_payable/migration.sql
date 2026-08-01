@@ -1,0 +1,2 @@
+ALTER TABLE "FullAndFinalSettlement"
+  ADD COLUMN IF NOT EXISTS "salaryPayable" DECIMAL(12,2) NOT NULL DEFAULT 0;

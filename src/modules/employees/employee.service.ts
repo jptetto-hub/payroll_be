@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import { EmployeeRepository } from "./employee.repository";
-import { EmployeeStatus, Role, SalaryType } from "@prisma/client";
+import { AccessScopeType, EmployeeStatus, Role, SalaryType } from "@prisma/client";
+import { readPrisma } from "../../config/prisma";
 import {
   buildPaginationMeta,
   getPagination,
@@ -8,6 +9,14 @@ import {
 import { CacheService } from "../../utils/cache";
 import { env } from "../../config/env";
 import { OrganizationService } from "../organization/organization.service";
+import { SettingsService } from "../settings/settings.service";
+import { SalaryStructureRepository } from "../salary-structures/salary-structure.repository";
+import { AppError } from "../../shared/utils/app-error";
+import {
+  isSelfServiceRole,
+  tenantManagedRoles,
+} from "../../shared/security/role-policy";
+import { PlatformOperationsService } from "../platform/platform-operations.service";
 
 const EMPLOYEE_OPTIONS_CACHE_TTL = 60 * 5;
 const EMPLOYEE_OPTIONS_CACHE_PREFIX = "employee-options:v4";
@@ -34,6 +43,8 @@ const invalidateEmployeeReadCaches = () => {
 type EmployeeAuthUser = {
   id: string;
   role: Role;
+  appUserId?: string | null;
+  employeeId?: string;
 };
 
 type EmployeeBatchResultStatus = "SUCCESS" | "SKIPPED" | "FAILED";
@@ -72,32 +83,78 @@ const normalizeEmployeeIdsQuery = (value: unknown) => {
 };
 
 export class EmployeeService {
-  private static getReadableEmployeeScope(authUser: EmployeeAuthUser) {
-    if (authUser.role === Role.USER) {
+  private static async validateSalaryStructureAssignment(
+    salaryStructureId: string | null | undefined,
+    fallbackSalaryStructureId?: string | null,
+  ) {
+    const setting = await SettingsService.getSystemSettingCached();
+    const resolvedId =
+      salaryStructureId === undefined
+        ? fallbackSalaryStructureId ?? null
+        : salaryStructureId;
+
+    if (setting.salaryStructureMode === "DISABLED" && resolvedId) {
+      throw new AppError(
+        "Salary structures are disabled in Company Settings",
+        409,
+      );
+    }
+
+    if (setting.salaryStructureMode === "REQUIRED" && !resolvedId) {
+      throw new AppError(
+        "A salary structure is required for every employee",
+        400,
+      );
+    }
+
+    if (resolvedId) {
+      const structure = await SalaryStructureRepository.findById(resolvedId);
+      if (!structure || !structure.isActive) {
+        throw new AppError("Select an active salary structure", 400);
+      }
+    }
+
+    return resolvedId;
+  }
+
+  private static async getReadableEmployeeScope(authUser: EmployeeAuthUser) {
+    if (isSelfServiceRole(authUser.role)) {
       return {
         visibleEmployeeId: authUser.id,
       };
     }
 
-    if (authUser.role === Role.ADMIN) {
-      return {
-        visibleRoles: [Role.USER],
-      };
+    if (authUser.role !== Role.SUPER_ADMIN) {
+      const scopes = authUser.appUserId
+        ? await readPrisma.appUserScopeAssignment.findMany({ where: { userId: authUser.appUserId } })
+        : [];
+      if (scopes.length && !scopes.some((scope) => scope.scopeType === AccessScopeType.COMPANY)) {
+        return {
+          visibleRoles: tenantManagedRoles,
+          branchIds: scopes.filter((scope) => scope.scopeType === AccessScopeType.BRANCH).map((scope) => scope.scopeId),
+          departmentIds: scopes.filter((scope) => scope.scopeType === AccessScopeType.DEPARTMENT).map((scope) => scope.scopeId),
+          locationIds: scopes.filter((scope) => scope.scopeType === AccessScopeType.LOCATION).map((scope) => scope.scopeId),
+        };
+      }
+      return { visibleRoles: tenantManagedRoles };
     }
 
-    return {};
+    // A vendor support session is an external actor, not a tenant employee.
+    // It may inspect tenant employees but must never reveal legacy tenant-side
+    // SUPER_ADMIN records.
+    return { visibleRoles: tenantManagedRoles };
   }
 
   private static ensureCanReadEmployee(
     employee: { id: string; role: Role },
     authUser: EmployeeAuthUser,
   ) {
-    if (authUser.role === Role.USER && employee.id !== authUser.id) {
-      throw new Error("USER can view only own profile");
+    if (isSelfServiceRole(authUser.role) && employee.id !== authUser.id) {
+      throw new Error("Employee users can view only their own profile");
     }
 
-    if (authUser.role === Role.ADMIN && employee.role !== Role.USER) {
-      throw new Error("ADMIN can view only USER employees");
+    if (employee.role === Role.SUPER_ADMIN) {
+      throw new AppError("Legacy tenant SUPER_ADMIN profiles are unavailable", 403);
     }
   }
 
@@ -105,20 +162,32 @@ export class EmployeeService {
     employee: { id: string; role: Role },
     authUser: EmployeeAuthUser,
   ) {
-    if (authUser.role === Role.USER && employee.id !== authUser.id) {
-      throw new Error("USER can update only own profile");
+    if (employee.role === Role.SUPER_ADMIN) {
+      throw new AppError("Legacy tenant SUPER_ADMIN profiles are unavailable", 403);
     }
 
-    if (authUser.role === Role.ADMIN && employee.role !== Role.USER) {
-      throw new Error("ADMIN can update only USER employees");
+    if (isSelfServiceRole(authUser.role) && employee.id !== authUser.id) {
+      throw new Error("Employee users can update only their own profile");
     }
+
   }
 
   static async createEmployee(data: any, authUser: EmployeeAuthUser) {
-    const existingPhone = await EmployeeRepository.findByPhone(data.phone);
+    await PlatformOperationsService.assertEmployeeCapacity();
+    const [existingPhone, existingLogin] = await Promise.all([
+      EmployeeRepository.findByPhone(data.phone),
+      EmployeeRepository.findAppUserByPhone(data.phone),
+    ]);
 
     if (existingPhone) {
       throw new Error("Employee phone number already exists");
+    }
+
+    if (existingLogin) {
+      throw new AppError(
+        "Phone number already belongs to a login account",
+        409,
+      );
     }
 
     if (data.email) {
@@ -129,11 +198,11 @@ export class EmployeeService {
       }
     }
 
-    if (
-      data.role !== Role.USER &&
-      authUser.role !== Role.SUPER_ADMIN
-    ) {
-      throw new Error("Only SUPER_ADMIN can create elevated employee roles");
+    if (data.role === Role.SUPER_ADMIN) {
+      throw new AppError(
+        "Vendor Super Admins can be created only in the Admin Portal",
+        403,
+      );
     }
 
     const count = await EmployeeRepository.countEmployees();
@@ -142,14 +211,20 @@ export class EmployeeService {
     const hashedPassword = await bcrypt.hash(data.password, env.bcryptSaltRounds);
     const organizationLinks =
       await OrganizationService.resolveEmployeeLinks(data);
+    await this.validateWorkforceLinks(data);
+    const salaryStructureId = await this.validateSalaryStructureAssignment(
+      data.salaryStructureId,
+    );
 
     const employee = await EmployeeRepository.create({
       ...data,
       ...organizationLinks,
+      salaryStructureId,
       email: data.email || null,
       employeeCode,
       password: hashedPassword,
       joiningDate: new Date(data.joiningDate),
+      exitDate: data.exitDate ? new Date(data.exitDate) : null,
     });
 
     invalidateEmployeeReadCaches();
@@ -159,11 +234,12 @@ export class EmployeeService {
 
   static async listEmployees(query: any, authUser: EmployeeAuthUser) {
     const { page, limit, skip, take } = getPagination(query);
-    const scope = this.getReadableEmployeeScope(authUser);
+    const scope = await this.getReadableEmployeeScope(authUser);
     const cacheKey = CacheService.buildKey(
       EMPLOYEE_LIST_CACHE_PREFIX,
       authUser.role,
       authUser.id,
+      JSON.stringify(scope),
       query.search?.trim().toLowerCase() || "all",
       query.status || "all",
       query.role || "all",
@@ -221,11 +297,12 @@ export class EmployeeService {
         ? query.salaryType
         : undefined;
     const employeeIds = normalizeEmployeeIdsQuery(query.employeeIds);
-    const scope = this.getReadableEmployeeScope(authUser);
+    const scope = await this.getReadableEmployeeScope(authUser);
     const key = CacheService.buildKey(
       EMPLOYEE_OPTIONS_CACHE_PREFIX,
       authUser.role,
       authUser.id,
+      JSON.stringify(scope),
       search.toLowerCase() || "all",
       department.toLowerCase() || "all",
       designation.toLowerCase() || "all",
@@ -312,6 +389,13 @@ export class EmployeeService {
 
     this.ensureCanWriteEmployee(employee, authUser);
 
+    if (data.role === Role.SUPER_ADMIN) {
+      throw new AppError(
+        "Vendor Super Admins can be created only in the Admin Portal",
+        403,
+      );
+    }
+
     if (data.phone) {
       const existingPhone = await EmployeeRepository.findByPhone(data.phone);
 
@@ -330,16 +414,54 @@ export class EmployeeService {
 
     const organizationLinks =
       await OrganizationService.resolveEmployeeLinks(data);
+    await this.validateWorkforceLinks(data);
+    const salaryStructureId = await this.validateSalaryStructureAssignment(
+      data.salaryStructureId,
+      employee.salaryStructureId,
+    );
+    const { password: rawPassword, ...employeeData } = data;
+    const hashedPassword = rawPassword
+      ? await bcrypt.hash(rawPassword, env.bcryptSaltRounds)
+      : undefined;
     const updatedEmployee = await EmployeeRepository.update(id, {
-      ...data,
+      ...employeeData,
       ...organizationLinks,
+      salaryStructureId,
       email: data.email === "" ? null : data.email,
+      ...(hashedPassword && { password: hashedPassword }),
       ...(data.joiningDate && { joiningDate: new Date(data.joiningDate) }),
+      ...(data.exitDate !== undefined && { exitDate: data.exitDate ? new Date(data.exitDate) : null }),
+    });
+
+    await EmployeeRepository.syncPrimaryAppUser(id, {
+      ...(data.name !== undefined && { name: data.name }),
+      ...(data.email !== undefined && {
+        email: data.email === "" ? null : data.email,
+      }),
+      ...(data.phone !== undefined && { phone: data.phone }),
+      ...(hashedPassword && { password: hashedPassword }),
+      ...(data.role !== undefined && { role: data.role }),
     });
 
     invalidateEmployeeReadCaches();
 
     return updatedEmployee;
+  }
+
+  private static async validateWorkforceLinks(data: any) {
+    if (data.branchId) {
+      const branch = await readPrisma.branch.findUnique({ where: { id: data.branchId } });
+      if (!branch?.isActive) throw new AppError("Select an active branch", 400);
+    }
+    if (data.locationId) {
+      const location = await readPrisma.workLocation.findUnique({ where: { id: data.locationId } });
+      if (!location?.isActive) throw new AppError("Select an active location", 400);
+      if (data.branchId && location.branchId !== data.branchId) throw new AppError("Location does not belong to the selected branch", 400);
+    }
+    if (data.managerId) {
+      const manager = await readPrisma.employee.findUnique({ where: { id: data.managerId }, select: { id: true } });
+      if (!manager) throw new AppError("Manager not found", 404);
+    }
   }
 
   static async updateStatus(
@@ -352,6 +474,8 @@ export class EmployeeService {
     this.ensureCanWriteEmployee(employee, authUser);
 
     const updatedEmployee = await EmployeeRepository.updateStatus(id, status);
+
+    await EmployeeRepository.syncPrimaryAppUser(id, { status });
 
     invalidateEmployeeReadCaches();
 
@@ -422,6 +546,7 @@ export class EmployeeService {
         }
 
         const updatedEmployee = await EmployeeRepository.updateStatus(employee.id, status);
+        await EmployeeRepository.syncPrimaryAppUser(employee.id, { status });
 
         results.push({
           id: updatedEmployee.id,
@@ -432,11 +557,12 @@ export class EmployeeService {
           message: `Employee ${status === EmployeeStatus.ACTIVE ? "activated" : "deactivated"} successfully`,
         });
       } catch (error) {
+        const hideVendorIdentity = employee.role === Role.SUPER_ADMIN;
         results.push({
-          id: employee.id,
-          employeeId: employee.id,
-          employeeCode: employee.employeeCode,
-          employeeName: employee.name,
+          id: hideVendorIdentity ? employeeId : employee.id,
+          employeeId: hideVendorIdentity ? employeeId : employee.id,
+          employeeCode: hideVendorIdentity ? null : employee.employeeCode,
+          employeeName: hideVendorIdentity ? null : employee.name,
           status: "FAILED",
           message: error instanceof Error ? error.message : "Unable to update employee status",
         });
@@ -527,11 +653,12 @@ export class EmployeeService {
           message: "Employee work information updated successfully",
         });
       } catch (error) {
+        const hideVendorIdentity = employee.role === Role.SUPER_ADMIN;
         results.push({
-          id: employee.id,
-          employeeId: employee.id,
-          employeeCode: employee.employeeCode,
-          employeeName: employee.name,
+          id: hideVendorIdentity ? employeeId : employee.id,
+          employeeId: hideVendorIdentity ? employeeId : employee.id,
+          employeeCode: hideVendorIdentity ? null : employee.employeeCode,
+          employeeName: hideVendorIdentity ? null : employee.name,
           status: "FAILED",
           message: error instanceof Error ? error.message : "Unable to update employee work information",
         });
@@ -551,19 +678,25 @@ export class EmployeeService {
   static async updateRole(id: string, role: Role, authUser: EmployeeAuthUser) {
     const employee = await this.getEmployeeById(id);
 
-    if (authUser.role !== Role.SUPER_ADMIN) {
-      throw new Error("Only SUPER_ADMIN can update roles");
+    if (
+      authUser.role !== Role.SUPER_ADMIN &&
+      authUser.role !== Role.ADMIN
+    ) {
+      throw new AppError("Only tenant administrators can update roles", 403);
     }
 
-    if (
-      employee.id === id &&
-      employee.role === Role.SUPER_ADMIN &&
-      role !== Role.SUPER_ADMIN
-    ) {
-      throw new Error("SUPER_ADMIN role cannot be downgraded directly");
+    this.ensureCanWriteEmployee(employee, authUser);
+
+    if (role === Role.SUPER_ADMIN) {
+      throw new AppError(
+        "Vendor Super Admins can be created only in the Admin Portal",
+        403,
+      );
     }
 
     const updatedEmployee = await EmployeeRepository.updateRole(id, role);
+
+    await EmployeeRepository.syncPrimaryAppUser(id, { role });
 
     invalidateEmployeeReadCaches();
 

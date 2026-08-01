@@ -1,13 +1,13 @@
 /* eslint-disable no-console */
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:5000";
+const COMPANY_SLUG = process.env.COMPANY_SLUG;
+const TEST_OTP = process.env.TEST_OTP || process.env.ADMIN_OTP;
 
 const USER_PHONE = process.env.USER_PHONE;
 const USER_PASSWORD = process.env.USER_PASSWORD;
 const ADMIN_PHONE = process.env.ADMIN_PHONE;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const SUPER_ADMIN_PHONE = process.env.SUPER_ADMIN_PHONE;
-const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD;
 const RUN_SCHEDULER = String(process.env.RUN_SCHEDULER || "false").toLowerCase() === "true";
 const DEFAULT_TIMEOUT_MS = Number(process.env.REQUEST_TIMEOUT_MS || 30000);
 const SCHEDULER_TIMEOUT_MS = Number(process.env.SCHEDULER_TIMEOUT_MS || 5000);
@@ -103,7 +103,7 @@ async function login(label, phone, password) {
   }
 
   const res = await request("POST", "/api/auth/login", {
-    body: { phone, password },
+    body: { companySlug: COMPANY_SLUG, phone, password, ...(TEST_OTP ? { otp: TEST_OTP } : {}) },
   });
 
   if (!res.ok) {
@@ -162,21 +162,10 @@ async function testSchedulerPermissions(userToken, adminToken, superAdminToken) 
   }
 
   if (adminToken) {
-    expectBlocked(
-      "ADMIN blocked from scheduler runs if SUPER_ADMIN-only",
-      await request("GET", "/api/scheduler/runs?page=1&limit=5", { token: adminToken }),
-    );
-    expectBlocked(
-      "ADMIN blocked from manual payroll scheduler run",
-      await request("POST", "/api/scheduler/run-payroll", { token: adminToken }),
-    );
-  }
-
-  if (superAdminToken) {
     const runsRes = await request("GET", "/api/scheduler/runs?page=1&limit=5", {
-      token: superAdminToken,
+      token: adminToken,
     });
-    expectAllowed("SUPER_ADMIN can list scheduler runs", runsRes);
+    expectAllowed("Company ADMIN can list scheduler runs", runsRes);
 
     if (runsRes.ok) {
       const hasArray = Array.isArray(runsRes.data?.data);
@@ -195,7 +184,7 @@ async function testManualSchedulerRun(superAdminToken) {
   console.log("\n--- Manual scheduler run test ---");
 
   if (!superAdminToken) {
-    skip("Manual scheduler run skipped because SUPER_ADMIN token is missing");
+    skip("Manual scheduler run skipped because company ADMIN token is missing");
     return;
   }
 
@@ -309,7 +298,7 @@ async function main() {
 
   const userToken = await login("USER", USER_PHONE, USER_PASSWORD);
   const adminToken = await login("ADMIN", ADMIN_PHONE, ADMIN_PASSWORD);
-  const superAdminToken = await login("SUPER_ADMIN", SUPER_ADMIN_PHONE, SUPER_ADMIN_PASSWORD);
+  const superAdminToken = adminToken;
 
   await testSchedulerPermissions(userToken, adminToken, superAdminToken);
   await testManualSchedulerRun(superAdminToken);

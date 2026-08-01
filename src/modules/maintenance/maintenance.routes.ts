@@ -39,6 +39,12 @@ router.post(
 );
 
 router.post(
+  "/backups/verify",
+  sensitiveActionRateLimiter,
+  MaintenanceController.verifyBackup,
+);
+
+router.post(
   "/backups/cleanup",
   sensitiveActionRateLimiter,
   MaintenanceController.cleanupBackups,

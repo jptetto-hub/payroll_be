@@ -4,8 +4,11 @@ import { setOrganizationTimezone } from "./timezone";
 
 const ORGANIZATION_TIMEZONE_CHANNEL = "settings:organization-timezone";
 
-export const publishOrganizationTimezone = async (timezone: string) => {
-  await redis.publish(ORGANIZATION_TIMEZONE_CHANNEL, timezone);
+export const publishOrganizationTimezone = async (timezone: string, companySlug?: string) => {
+  await redis.publish(
+    ORGANIZATION_TIMEZONE_CHANNEL,
+    JSON.stringify({ timezone, companySlug: companySlug || null }),
+  );
 };
 
 export const startOrganizationTimezoneSubscriber = async () => {
@@ -16,12 +19,13 @@ export const startOrganizationTimezoneSubscriber = async () => {
   });
 
   await subscriber.subscribe(ORGANIZATION_TIMEZONE_CHANNEL);
-  subscriber.on("message", (_channel, timezone) => {
+  subscriber.on("message", (_channel, payload) => {
     try {
-      const appliedTimezone = setOrganizationTimezone(timezone);
-      logger.info({ timezone: appliedTimezone }, "Organization timezone updated from Redis");
+      const parsed = JSON.parse(payload) as { timezone?: string; companySlug?: string | null };
+      const appliedTimezone = setOrganizationTimezone(parsed.timezone, parsed.companySlug || undefined);
+      logger.info({ timezone: appliedTimezone, companySlug: parsed.companySlug }, "Organization timezone updated from Redis");
     } catch (error) {
-      logger.error({ error, timezone }, "Ignored invalid organization timezone from Redis");
+      logger.error({ error, payload }, "Ignored invalid organization timezone from Redis");
     }
   });
 

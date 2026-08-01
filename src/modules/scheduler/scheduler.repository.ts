@@ -16,7 +16,7 @@ const SETTINGS_CACHE_TTL = 60 * 10;
 const payrollEmployeeWhere = {
   status: EmployeeStatus.ACTIVE,
   role: {
-    in: [Role.USER, Role.ADMIN],
+    not: Role.SUPER_ADMIN,
   },
 };
 

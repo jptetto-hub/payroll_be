@@ -69,7 +69,7 @@ const getRawSummaryEmployeeScope = (req: Request) => {
   return {
     ...(employeeId && { employeeId }),
     ...(employeeIds.length > 0 && { employeeIds }),
-    ...(req.user.role === Role.ADMIN && { employeeRole: Role.USER }),
+    ...(req.user.role === Role.ADMIN && { employeeRole: Role.EMPLOYEE_USER }),
   };
 };
 

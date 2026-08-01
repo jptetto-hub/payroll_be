@@ -2,7 +2,11 @@
 // npm install --save-dev prisma dotenv
 /// <reference types="node" />
 
-import "dotenv/config";
+import dotenv from "dotenv";
+dotenv.config();
+if (process.env.PRISMA_CONFIG_USE_ENV_ONLY !== "true") {
+  dotenv.config({ path: ".env.local", override: true });
+}
 import process from "process";
 import { defineConfig } from "prisma/config";
 
@@ -13,6 +17,6 @@ export default defineConfig({
   },
   datasource: {
     url: process.env.DATABASE_URL!,
-    // shadowDatabaseUrl: process.env.SHADOW_DATABASE_URL,
+    shadowDatabaseUrl: process.env.SHADOW_DATABASE_URL,
   },
 });

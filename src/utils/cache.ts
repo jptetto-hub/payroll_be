@@ -1,5 +1,6 @@
 import { redis } from "../config/redis";
 import { logger } from "../config/logger";
+import { getTenantContext } from "../config/tenant-context";
 
 const isCacheEnabled = () => process.env.ENABLE_REDIS_CACHE === "true";
 const CACHE_TIMEOUT_MS = Number(process.env.REDIS_CACHE_TIMEOUT_MS || 100);
@@ -24,6 +25,10 @@ const withCacheTimeout = <T>(promise: Promise<T>): Promise<T> =>
   });
 
 export class CacheService {
+  private static scopedKey(key: string) {
+    return `tenant:${getTenantContext()?.slug || "control"}:${key}`;
+  }
+
   static async get<T>(key: string): Promise<T | null> {
     if (!isCacheEnabled()) {
       return null;
@@ -32,7 +37,7 @@ export class CacheService {
     try {
       if (redis.status !== "ready") return null;
 
-      const cached = await withCacheTimeout(redis.get(key));
+      const cached = await withCacheTimeout(redis.get(this.scopedKey(key)));
 
       if (!cached) {
         return null;
@@ -58,7 +63,7 @@ export class CacheService {
       if (redis.status !== "ready") return;
 
       await withCacheTimeout(
-        redis.set(key, JSON.stringify(value), "EX", ttlSeconds),
+        redis.set(this.scopedKey(key), JSON.stringify(value), "EX", ttlSeconds),
       );
     } catch (error) {
       logger.warn({ key, error }, "Redis cache set failed");
@@ -73,7 +78,7 @@ export class CacheService {
     try {
       if (redis.status !== "ready") return;
 
-      await withCacheTimeout(redis.del(key));
+      await withCacheTimeout(redis.del(this.scopedKey(key)));
     } catch (error) {
       logger.warn({ key, error }, "Redis cache delete failed");
     }
@@ -91,7 +96,7 @@ export class CacheService {
 
       do {
         const [nextCursor, keys] = await withCacheTimeout(
-          redis.scan(cursor, "MATCH", pattern, "COUNT", 100),
+          redis.scan(cursor, "MATCH", this.scopedKey(pattern), "COUNT", 100),
         );
 
         cursor = nextCursor;

@@ -6,7 +6,7 @@ export const schedulerStartErrors = new Rate('scheduler_start_errors');
 export const schedulerStartDuration = new Trend('scheduler_start_duration_ms');
 
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:5000';
-const SUPER_ADMIN_TOKEN = __ENV.SUPER_ADMIN_TOKEN;
+const ADMIN_TOKEN = __ENV.ADMIN_TOKEN;
 const VUS = Number(__ENV.STRESS_VUS || 1);
 const ITERATIONS = Number(__ENV.STRESS_ITERATIONS || 1);
 const MAX_P95_MS = Number(__ENV.MAX_P95_MS || 1000);
@@ -26,15 +26,15 @@ export const options = {
 function authHeaders() {
   return {
     headers: {
-      Authorization: `Bearer ${SUPER_ADMIN_TOKEN}`,
+      Authorization: `Bearer ${ADMIN_TOKEN}`,
       'Content-Type': 'application/json',
     },
   };
 }
 
 export default function () {
-  if (!SUPER_ADMIN_TOKEN) {
-    console.error('Missing SUPER_ADMIN_TOKEN');
+  if (!ADMIN_TOKEN) {
+    console.error('Missing ADMIN_TOKEN');
     schedulerStartErrors.add(1);
     return;
   }

@@ -5,9 +5,24 @@ import { buildPaginationMeta, getPagination } from "../../shared/utils/paginatio
 import { env } from "../../config/env";
 import { AppError } from "../../shared/utils/app-error";
 import { PermissionService } from "../permissions/permission.service";
+import { isVendorOnlyPermission } from "../../shared/security/role-policy";
+import { AuthSessionService } from "../auth/auth-session.service";
 
 const normalizeRoleCodes = (roleCodes: string[] | undefined, legacyRole: Role) =>
   [...new Set(roleCodes?.length ? roleCodes : [legacyRole])];
+
+const ROLE_PRECEDENCE: Role[] = [
+  Role.ADMIN,
+  Role.HR_MANAGER,
+  Role.ATTENDANCE_MANAGER,
+  Role.PAYROLL_MANAGER,
+  Role.ACCOUNTANT,
+  Role.MANAGEMENT_VIEWER,
+  Role.EMPLOYEE_USER,
+];
+
+const resolvePrimaryRole = (roleCodes: string[], fallback: Role) =>
+  ROLE_PRECEDENCE.find((role) => roleCodes.includes(role)) ?? fallback;
 
 const ensureNoMissing = (requested: string[], found: string[], label: string) => {
   const missing = requested.filter((item) => !found.includes(item));
@@ -22,20 +37,75 @@ type UserActor = {
   role: Role;
 };
 
-const assertSuperAdmin = (actor: UserActor) => {
-  if (actor.role !== Role.SUPER_ADMIN) {
-    throw new AppError("Only SUPER_ADMIN can manage application users", 403);
+const assertTenantUserAdmin = (actor: UserActor) => {
+  if (actor.role !== Role.SUPER_ADMIN && actor.role !== Role.ADMIN) {
+    throw new AppError("Only tenant administrators can manage users", 403);
   }
+};
+
+const assertNoVendorPermissions = (
+  permissionKeys: string[],
+  _actor: UserActor,
+) => {
+  if (permissionKeys.some(isVendorOnlyPermission)) {
+    throw new AppError(
+      "Backup and company-control permissions cannot be assigned to tenant users",
+      403,
+    );
+  }
+};
+
+const assertAssignableRoles = (
+  roles: Array<{
+    code: string;
+    permissions?: Array<{ permission: { key: string } }>;
+  }>,
+  _actor: UserActor,
+) => {
+  if (roles.some((role) => role.code === Role.SUPER_ADMIN)) {
+    throw new AppError(
+      "Vendor Super Admins can be created only in the Admin Portal",
+      403,
+    );
+  }
+
+  if (
+    roles.some((role) =>
+      role.permissions?.some((item) =>
+        isVendorOnlyPermission(item.permission.key),
+      ),
+    )
+  ) {
+    throw new AppError(
+      "A selected role contains vendor-only permissions",
+      403,
+    );
+  }
+};
+
+const sanitizeUserForActor = (user: any, actor: UserActor) => {
+  if (!user) return user;
+
+  return {
+    ...user,
+    roles: user.roles?.filter(
+      (assignment: any) => assignment.role?.code !== Role.SUPER_ADMIN,
+    ),
+    permissions: user.permissions?.filter(
+      (assignment: any) =>
+        !isVendorOnlyPermission(assignment.permission?.key),
+    ),
+  };
 };
 
 const assertCanManageTarget = (target: { legacyRole: Role; id: string }, actor: {
   appUserId?: string | null;
   role: Role;
 }) => {
-  assertSuperAdmin(actor);
+  assertTenantUserAdmin(actor);
 
-  if (target.legacyRole === Role.SUPER_ADMIN && actor.appUserId === target.id) {
-    return;
+  if (target.legacyRole === Role.SUPER_ADMIN) {
+    throw new AppError("Legacy tenant SUPER_ADMIN users are unavailable", 403);
   }
 };
 
@@ -75,7 +145,7 @@ const buildUserBatchSummary = (totalSelected: number, results: UserBatchResult[]
 
 export class UserService {
   static async list(query: any, actor: UserActor) {
-    assertSuperAdmin(actor);
+    assertTenantUserAdmin(actor);
 
     const { page, limit, skip, take } = getPagination(query);
     const [users, total] = await UserRepository.list({
@@ -83,19 +153,20 @@ export class UserService {
       status: query.status,
       roleCode: query.roleCode,
       employeeId: query.employeeId,
+      excludeSuperAdmin: true,
       skip,
       take,
     });
 
     return {
-      data: users,
+      data: users.map((user) => sanitizeUserForActor(user, actor)),
       pagination: buildPaginationMeta(total, page, limit),
     };
   }
 
   static async getById(id: string, actor?: UserActor) {
     if (actor) {
-      assertSuperAdmin(actor);
+      assertTenantUserAdmin(actor);
     }
 
     const user = await UserRepository.findById(id);
@@ -104,7 +175,12 @@ export class UserService {
       throw new AppError("User not found", 404);
     }
 
-    return user;
+
+    if (actor && user.legacyRole === Role.SUPER_ADMIN) {
+      throw new AppError("Legacy tenant SUPER_ADMIN users are unavailable", 403);
+    }
+
+    return actor ? sanitizeUserForActor(user, actor) : user;
   }
 
   static async create(
@@ -120,7 +196,7 @@ export class UserService {
     },
     actor: UserActor,
   ) {
-    assertSuperAdmin(actor);
+    assertTenantUserAdmin(actor);
 
     const existingPhone = await UserRepository.findByPhone(data.phone);
 
@@ -134,14 +210,39 @@ export class UserService {
       if (!employee) {
         throw new AppError("Linked employee not found", 404);
       }
+
+      if (employee.role === Role.SUPER_ADMIN) {
+        throw new AppError("Legacy tenant SUPER_ADMIN employees are unavailable", 403);
+      }
+
+      const linkedUser = await UserRepository.findByEmployeeId(data.employeeId);
+      if (linkedUser) {
+        throw new AppError(
+          `Employee already has a login account: ${linkedUser.name}`,
+          409,
+        );
+      }
     }
 
     const roleCodes = normalizeRoleCodes(data.roleCodes, data.legacyRole);
+
+    if (
+      data.legacyRole === Role.SUPER_ADMIN ||
+      roleCodes.includes(Role.SUPER_ADMIN)
+    ) {
+      throw new AppError(
+        "Vendor Super Admins can be created only in the Admin Portal",
+        403,
+      );
+    }
+
     const roles = await UserRepository.rolesByCodes(roleCodes);
 
     ensureNoMissing(roleCodes, roles.map((role) => role.code), "Role");
+    assertAssignableRoles(roles, actor);
 
     const permissionKeys = data.permissionKeys ?? [];
+    assertNoVendorPermissions(permissionKeys, actor);
     const permissions = permissionKeys.length
       ? await UserRepository.permissionsByKeys(permissionKeys)
       : [];
@@ -175,9 +276,13 @@ export class UserService {
       },
     });
 
+    const syncedUser = data.employeeId
+      ? await UserRepository.syncLegacyRoleToEmployee(user.id, data.legacyRole)
+      : user;
+
     await PermissionService.clearActionPermissionCache();
 
-    return user;
+    return sanitizeUserForActor(syncedUser, actor);
   }
 
   static async update(
@@ -196,12 +301,11 @@ export class UserService {
 
     assertCanManageTarget(existing, actor);
 
-    if (
-      existing.legacyRole === Role.SUPER_ADMIN &&
-      data.legacyRole &&
-      data.legacyRole !== Role.SUPER_ADMIN
-    ) {
-      throw new AppError("SUPER_ADMIN user cannot be downgraded from this endpoint", 400);
+    if (data.legacyRole === Role.SUPER_ADMIN) {
+      throw new AppError(
+        "Vendor Super Admins can be created only in the Admin Portal",
+        403,
+      );
     }
 
     if (
@@ -226,6 +330,19 @@ export class UserService {
       if (!employee) {
         throw new AppError("Linked employee not found", 404);
       }
+
+      if (employee.role === Role.SUPER_ADMIN) {
+        throw new AppError("Legacy tenant SUPER_ADMIN employees are unavailable", 403);
+      }
+
+
+      const linkedUser = await UserRepository.findByEmployeeId(data.employeeId);
+      if (linkedUser && linkedUser.id !== id) {
+        throw new AppError(
+          `Employee already has a login account: ${linkedUser.name}`,
+          409,
+        );
+      }
     }
 
     const user = await UserRepository.update(id, {
@@ -241,9 +358,17 @@ export class UserService {
       }),
     });
 
+    const syncedUser =
+      data.legacyRole !== undefined
+        ? await UserRepository.syncLegacyRoleToEmployee(
+            user.id,
+            data.legacyRole,
+          )
+        : user;
+
     await PermissionService.clearActionPermissionCache();
 
-    return user;
+    return sanitizeUserForActor(syncedUser, actor);
   }
 
   static async updateStatus(
@@ -259,7 +384,7 @@ export class UserService {
     status: UserStatus,
     actor: { appUserId?: string | null; role: Role },
   ) {
-    assertSuperAdmin(actor);
+    assertTenantUserAdmin(actor);
 
     const uniqueIds = [...new Set(userIds)];
     const results: UserBatchResult[] = [];
@@ -295,7 +420,9 @@ export class UserService {
         const existing = await UserRepository.findById(userId).catch(() => null);
         results.push(
           buildUserBatchResult(
-            existing,
+            existing?.legacyRole === Role.SUPER_ADMIN
+              ? null
+              : existing,
             "FAILED",
             error instanceof Error ? error.message : "Failed to update user status",
           ),
@@ -316,13 +443,21 @@ export class UserService {
     roleCodes: string[],
     actor: { appUserId?: string | null; role: Role },
   ) {
-    assertSuperAdmin(actor);
+    assertTenantUserAdmin(actor);
 
     const uniqueIds = [...new Set(userIds)];
     const uniqueRoleCodes = [...new Set(roleCodes)];
+
+    if (uniqueRoleCodes.includes(Role.SUPER_ADMIN)) {
+      throw new AppError(
+        "Vendor Super Admins can be created only in the Admin Portal",
+        403,
+      );
+    }
     const roles = await UserRepository.rolesByCodes(uniqueRoleCodes);
 
     ensureNoMissing(uniqueRoleCodes, roles.map((role) => role.code), "Role");
+    assertAssignableRoles(roles, actor);
 
     const results: UserBatchResult[] = [];
 
@@ -355,7 +490,9 @@ export class UserService {
         const existing = await UserRepository.findById(userId).catch(() => null);
         results.push(
           buildUserBatchResult(
-            existing,
+            existing?.legacyRole === Role.SUPER_ADMIN
+              ? null
+              : existing,
             "FAILED",
             error instanceof Error ? error.message : "Failed to assign roles",
           ),
@@ -387,6 +524,26 @@ export class UserService {
     });
   }
 
+  static async resetMfa(id: string, actor: {
+    appUserId?: string | null;
+    role: Role;
+  }) {
+    const existing = await this.getById(id);
+
+    assertCanManageTarget(existing, actor);
+
+    if (actor.appUserId === id) {
+      throw new AppError(
+        "Ask another administrator to reset MFA for your account",
+        400,
+      );
+    }
+
+    const user = await UserRepository.resetMfa(id);
+    await AuthSessionService.revokeAllForUser(id);
+    return sanitizeUserForActor(user, actor);
+  }
+
   static async assignRoles(
     id: string,
     roleCodes: string[],
@@ -404,18 +561,34 @@ export class UserService {
     }
 
     const uniqueRoleCodes = [...new Set(roleCodes)];
+
+    if (uniqueRoleCodes.includes(Role.SUPER_ADMIN)) {
+      throw new AppError(
+        "Vendor Super Admins can be created only in the Admin Portal",
+        403,
+      );
+    }
     const roles = await UserRepository.rolesByCodes(uniqueRoleCodes);
 
     ensureNoMissing(uniqueRoleCodes, roles.map((role) => role.code), "Role");
+    assertAssignableRoles(roles, actor);
 
-    const user = await UserRepository.replaceRoles(
+    await UserRepository.replaceRoles(
       id,
       roles.map((role) => role.id),
+    );
+    const primaryRole = resolvePrimaryRole(
+      uniqueRoleCodes,
+      existing.legacyRole,
+    );
+    const syncedUser = await UserRepository.syncLegacyRoleToEmployee(
+      id,
+      primaryRole,
     );
 
     await PermissionService.clearActionPermissionCache();
 
-    return user;
+    return sanitizeUserForActor(syncedUser, actor);
   }
 
   static async assignPermissions(
@@ -423,6 +596,7 @@ export class UserService {
     permissions: { key: string; effect: "ALLOW" | "DENY" }[],
     actor: { appUserId?: string | null; role: Role },
   ) {
+    assertTenantUserAdmin(actor);
     const existing = await this.getById(id);
 
     assertCanManageTarget(existing, actor);
@@ -430,12 +604,18 @@ export class UserService {
     const uniquePermissions = [...new Map(
       permissions.map((permission) => [permission.key, permission]),
     ).values()];
-    const permissionRows = await UserRepository.permissionsByKeys(
+    assertNoVendorPermissions(
       uniquePermissions.map((permission) => permission.key),
+      actor,
+    );
+
+    const persistedPermissions = uniquePermissions;
+    const permissionRows = await UserRepository.permissionsByKeys(
+      persistedPermissions.map((permission) => permission.key),
     );
 
     ensureNoMissing(
-      uniquePermissions.map((permission) => permission.key),
+      persistedPermissions.map((permission) => permission.key),
       permissionRows.map((permission) => permission.key),
       "Permission",
     );
@@ -445,7 +625,7 @@ export class UserService {
     );
     const user = await UserRepository.replacePermissions(
       id,
-      uniquePermissions.map((permission) => ({
+      persistedPermissions.map((permission) => ({
         permissionId: permissionIdByKey.get(permission.key)!,
         effect: permission.effect,
       })),
@@ -453,6 +633,6 @@ export class UserService {
 
     await PermissionService.clearActionPermissionCache();
 
-    return user;
+    return sanitizeUserForActor(user, actor);
   }
 }

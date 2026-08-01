@@ -167,8 +167,7 @@ export class AttendanceController {
     try {
       const result = await AttendanceService.listByEmployee(
         req.params.employeeId,
-        req.user.role,
-        req.user.id,
+        req.user,
         req.query,
       );
 
@@ -177,6 +176,33 @@ export class AttendanceController {
         message: "Attendance fetched successfully",
         data: result.data,
         pagination: result.pagination,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async listMyRange(
+    req: Request<Record<string, never>, unknown, unknown, RangeQuery>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const employeeId = req.user.employeeId ?? req.user.id;
+      const result = await AttendanceService.listByRange(
+        employeeId,
+        req.query.from,
+        req.query.to,
+        req.user,
+        req.query,
+      );
+
+      res.json({
+        success: true,
+        message: "My attendance range fetched successfully",
+        data: result.data,
+        pagination: result.pagination,
+        rangeSummary: result.rangeSummary,
       });
     } catch (error) {
       next(error);

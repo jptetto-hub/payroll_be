@@ -1,4 +1,4 @@
-import { AuditAction } from "@prisma/client";
+import { AuditAction, AuditActorType } from "@prisma/client";
 import { AuditLogRepository } from "./audit-log.repository";
 import {
   buildPaginationMeta,
@@ -71,6 +71,10 @@ export class AuditLogService {
     requestId?: string | undefined;
     sessionId?: string | undefined;
     skipRelationValidation?: boolean | undefined;
+    actorType?: AuditActorType;
+    externalActorId?: string;
+    actorDisplayName?: string;
+    supportSessionId?: string;
   }) {
     return this.log(data);
   }
@@ -92,6 +96,10 @@ export class AuditLogService {
     requestId?: string | undefined;
     sessionId?: string | undefined;
     skipRelationValidation?: boolean | undefined;
+    actorType?: AuditActorType;
+    externalActorId?: string;
+    actorDisplayName?: string;
+    supportSessionId?: string;
   }) {
     const context = getCurrentAuditMeta();
     const payload: {
@@ -110,6 +118,10 @@ export class AuditLogService {
       deviceInfo?: string;
       requestId?: string;
       sessionId?: string;
+      actorType?: AuditActorType;
+      externalActorId?: string;
+      actorDisplayName?: string;
+      supportSessionId?: string;
     } = {
       action: data.action,
       module: data.module,
@@ -154,6 +166,25 @@ export class AuditLogService {
     const deviceInfo = data.deviceInfo ?? context?.deviceInfo;
     const requestId = data.requestId ?? context?.requestId;
     const sessionId = data.sessionId ?? context?.sessionId;
+    const actorType = data.actorType ??
+      (context?.actorType === "VENDOR_SUPPORT"
+        ? AuditActorType.VENDOR_SUPPORT
+        : context?.actorType === "SYSTEM"
+          ? AuditActorType.SYSTEM
+          : AuditActorType.TENANT_USER);
+    payload.actorType = actorType;
+    const externalActorId = data.externalActorId ?? context?.externalActorId;
+    const actorDisplayName = data.actorDisplayName ?? context?.actorDisplayName;
+    const supportSessionId = data.supportSessionId ?? context?.supportSessionId;
+    if (externalActorId !== undefined) payload.externalActorId = externalActorId;
+    if (actorDisplayName !== undefined) payload.actorDisplayName = actorDisplayName;
+    if (supportSessionId !== undefined) payload.supportSessionId = supportSessionId;
+
+    if (actorType === AuditActorType.VENDOR_SUPPORT) {
+      delete payload.userId;
+      delete payload.appUserId;
+      delete payload.employeeId;
+    }
 
     if (userAgent !== undefined) {
       payload.userAgent = userAgent;

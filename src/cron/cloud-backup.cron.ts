@@ -2,6 +2,7 @@ import { logger } from "../config/logger";
 import { CloudBackupService } from "../modules/maintenance/cloud-backup.service";
 import { getConfiguredTimezone } from "../config/timezone";
 import { SettingsService } from "../modules/settings/settings.service";
+import { assertCurrentTenantActive } from "../jobs/job-tenant";
 
 const CRON_EXPRESSION = process.env.R2_BACKUP_CRON || "0 0 * * *";
 
@@ -45,7 +46,8 @@ const cleanupExpiredBackups = async () => {
 };
 
 const runScheduledBackup = async (reason: string) => {
-  const operation = CloudBackupService.startScheduledBackup();
+  await assertCurrentTenantActive();
+  const operation = await CloudBackupService.startScheduledBackup();
   const result = await waitForBackup(operation.id);
 
   if (result.status !== "COMPLETED") {
@@ -54,6 +56,17 @@ const runScheduledBackup = async (reason: string) => {
   }
 
   logger.info({ operation: result, reason }, "Scheduled R2 backup completed");
+  const overview = await CloudBackupService.listBackups();
+  const latestDaily = overview.objects.find((item) => item.type === "daily");
+  if (latestDaily) {
+    const verification = await CloudBackupService.startVerification(latestDaily.key);
+    const verificationResult = await waitForBackup(verification.id);
+    if (verificationResult.status !== "COMPLETED") {
+      logger.error({ verification: verificationResult }, "Automated isolated restore verification failed");
+    } else {
+      logger.info({ objectKey: latestDaily.key }, "Automated isolated restore verification passed");
+    }
+  }
   await cleanupExpiredBackups();
 };
 
@@ -68,7 +81,7 @@ const runStartupCatchUpBackup = async (timezone: string) => {
     const yesterday = formatDateInTimezone(yesterdayDate, timezone);
     const backups = await CloudBackupService.listBackups();
     const hasYesterdayBackup = backups.objects.some((item) =>
-      item.key.startsWith(`daily/payroll_${yesterday}_`),
+      item.relativeKey.startsWith(`daily/payroll_${yesterday}_`),
     );
 
     if (hasYesterdayBackup) {

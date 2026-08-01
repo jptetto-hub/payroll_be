@@ -8,6 +8,7 @@ import {
 } from "../../shared/utils/pagination.util";
 import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
 import { AppError } from "../../shared/utils/app-error";
+import { isSelfServiceRole } from "../../shared/security/role-policy";
 
 const parseFromDate = (value?: string) =>
   value ? new Date(`${value}T00:00:00.000Z`) : undefined;
@@ -70,7 +71,7 @@ const normalizeReportQuery = (query: any, authUser: any, paginate = true) => {
     ? String(query.sortOrder).toLowerCase()
     : "desc";
 
-  if (authUser.role === Role.USER && requestedEmployeeIds.length > 0) {
+  if (isSelfServiceRole(authUser.role) && requestedEmployeeIds.length > 0) {
     const hasForbiddenEmployee = requestedEmployeeIds.some(
       (employeeId) => employeeId !== authUser.id,
     );
@@ -85,7 +86,7 @@ const normalizeReportQuery = (query: any, authUser: any, paginate = true) => {
       ? {
           id: {
             in:
-              authUser.role === Role.USER
+              isSelfServiceRole(authUser.role)
                 ? requestedEmployeeIds.filter(
                     (employeeId) => employeeId === authUser.id,
                   )

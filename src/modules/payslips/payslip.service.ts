@@ -1,14 +1,18 @@
-import { PayrollStatus, PayslipStatus, Role } from "@prisma/client";
+import { AccessScopeType, PayrollStatus, PayslipStatus, Role } from "@prisma/client";
 import { PayslipRepository } from "./payslip.repository";
 import { payslipQueue } from "../../jobs/payslip.queue";
+import { requireTenantSlugForJob } from "../../jobs/job-tenant";
 import {
   buildPaginationMeta,
   getPagination,
 } from "../../shared/utils/pagination.util";
-import { resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
+import { assertEmployeeInScope, resolveEmployeeScope } from "../../shared/utils/employee-scope.util";
 import { PerformanceTimer } from "../../utils/performanceTimer";
 import { CacheService } from "../../utils/cache";
 import { AppError } from "../../shared/utils/app-error";
+import {
+  isSelfServiceRole,
+} from "../../shared/security/role-policy";
 
 const PAYSLIP_READ_CACHE_PREFIX = "payslip-read";
 const PAYSLIP_READ_CACHE_TTL = 30;
@@ -52,14 +56,18 @@ const resolveMultiEmployeePayslipScope = ({
   authUser,
   employeeIds,
 }: {
-  authUser: { id: string; role: Role };
+  authUser: {
+    id: string;
+    role: Role;
+    accessScopes?: Array<{ scopeType: AccessScopeType; scopeId: string }>;
+  };
   employeeIds: string[];
 }) => {
   if (!employeeIds.length) {
     return resolveEmployeeScope({ authUser });
   }
 
-  if (authUser.role === Role.USER) {
+  if (isSelfServiceRole(authUser.role)) {
     if (!employeeIds.includes(authUser.id)) {
       throw new AppError("You can access only your own payslips", 403);
     }
@@ -72,18 +80,10 @@ const resolveMultiEmployeePayslipScope = ({
     };
   }
 
-  if (authUser.role === Role.ADMIN) {
-    return {
-      employeeWhere: {
-        id: { in: employeeIds },
-        role: Role.USER,
-      },
-    };
-  }
-
+  const baseScope = resolveEmployeeScope({ authUser });
   return {
     employeeWhere: {
-      id: { in: employeeIds },
+      AND: [baseScope.employeeWhere, { id: { in: employeeIds } }],
     },
   };
 };
@@ -109,8 +109,11 @@ const invalidatePayslipReadCaches = () => {
 };
 
 const ensureEmployeeAccess = (targetRole: Role, currentRole: Role) => {
-  if (currentRole === Role.ADMIN && targetRole !== Role.USER) {
-    throw new Error("ADMIN can access payslips only for USER employees");
+  if (
+    !isSelfServiceRole(currentRole) &&
+    targetRole === Role.SUPER_ADMIN
+  ) {
+    throw new AppError("Vendor identities do not have company payslips", 403);
   }
 };
 
@@ -123,7 +126,7 @@ const ensurePayslipWriteAccess = (
   employee: { id: string; role: Role },
   authUser: PayslipAuthUser,
 ) => {
-  if (authUser.role === Role.USER && employee.id !== authUser.id) {
+  if (isSelfServiceRole(authUser.role) && employee.id !== authUser.id) {
     throw new AppError("You can manage only your own payslips", 403);
   }
 
@@ -177,6 +180,7 @@ export class PayslipService {
       "generate-payslip",
       {
         payrollId: payslip.payrollId,
+        tenantSlug: requireTenantSlugForJob(),
       },
       {
         attempts: 3,
@@ -287,13 +291,14 @@ export class PayslipService {
     }
 
     if (
-      currentUser.role === Role.USER &&
+      isSelfServiceRole(currentUser.role) &&
       payslip.employeeId !== currentUser.id
     ) {
       throw new Error("You can view only your own payslip");
     }
 
     ensureEmployeeAccess(payslip.employee.role, currentUser.role);
+    await assertEmployeeInScope(currentUser, payslip.employeeId);
 
     return payslip;
   }
@@ -309,13 +314,14 @@ export class PayslipService {
     }
 
     if (
-      currentUser.role === Role.USER &&
+      isSelfServiceRole(currentUser.role) &&
       payroll.employee.id !== currentUser.id
     ) {
       throw new Error("You can view only your own payroll payslip");
     }
 
     ensureEmployeeAccess(payroll.employee.role, currentUser.role);
+    await assertEmployeeInScope(currentUser, payroll.employee.id);
 
     const payslip = await PayslipRepository.findByPayroll(payrollId);
 
@@ -337,7 +343,7 @@ export class PayslipService {
       throw new Error("Employee not found");
     }
 
-    if (currentUser.role === Role.USER && employeeId !== currentUser.id) {
+    if (isSelfServiceRole(currentUser.role) && employeeId !== currentUser.id) {
       throw new Error("You can view only your own payslips");
     }
 

@@ -1,4 +1,5 @@
-import { AuditAction } from "@prisma/client";
+import { createHash } from "node:crypto";
+import { AuditAction, AuditActorType } from "@prisma/client";
 import { prisma, readPrisma } from "../../config/prisma";
 import { normalizeAuditIpAddress } from "../../shared/audit/audit-ip.util";
 
@@ -19,6 +20,10 @@ export class AuditLogRepository {
     deviceInfo?: string;
     requestId?: string;
     sessionId?: string;
+    actorType?: AuditActorType;
+    externalActorId?: string;
+    actorDisplayName?: string;
+    supportSessionId?: string;
   }, options: { skipRelationValidation?: boolean } = {}) {
     let userId = data.userId;
     let appUserId = data.appUserId;
@@ -74,10 +79,36 @@ export class AuditLogRepository {
       ...(data.deviceInfo !== undefined && { deviceInfo: data.deviceInfo }),
       ...(data.requestId !== undefined && { requestId: data.requestId }),
       ...(data.sessionId !== undefined && { sessionId: data.sessionId }),
+      actorType: data.actorType ?? AuditActorType.TENANT_USER,
+      ...(data.externalActorId !== undefined && { externalActorId: data.externalActorId }),
+      ...(data.actorDisplayName !== undefined && { actorDisplayName: data.actorDisplayName }),
+      ...(data.supportSessionId !== undefined && { supportSessionId: data.supportSessionId }),
     };
-
-    return prisma.auditLog.create({
-      data: createData as any,
+    return prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('tenant-audit-hash-chain'))`;
+      const previous = await tx.auditLog.findFirst({
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { entryHash: true },
+      });
+      const createdAt = new Date();
+      const previousHash = previous?.entryHash || null;
+      const entryHash = createHash("sha256")
+        .update(
+          JSON.stringify({
+            ...createData,
+            previousHash,
+            createdAt: createdAt.toISOString(),
+          }),
+        )
+        .digest("hex");
+      return tx.auditLog.create({
+        data: {
+          ...createData,
+          previousHash,
+          entryHash,
+          createdAt,
+        } as any,
+      });
     });
   }
 
@@ -183,6 +214,12 @@ export class AuditLogRepository {
           ipAddress: true,
           deviceInfo: true,
           requestId: true,
+          actorType: true,
+          externalActorId: true,
+          actorDisplayName: true,
+          supportSessionId: true,
+          previousHash: true,
+          entryHash: true,
           createdAt: true,
           user: {
             select: {
@@ -282,6 +319,12 @@ export class AuditLogRepository {
         ipAddress: true,
         deviceInfo: true,
         requestId: true,
+        actorType: true,
+        externalActorId: true,
+        actorDisplayName: true,
+        supportSessionId: true,
+        previousHash: true,
+        entryHash: true,
         oldData: true,
         newData: true,
         originalCreatedAt: true,

@@ -69,8 +69,18 @@ export class MaintenanceController {
   static async restoreBackup(req: Request, res: Response, next: NextFunction) {
     try {
       MaintenanceService.assertAuthorized(req.user);
-      const data = CloudBackupService.startRestore(req.body.objectKey, req.body.confirmation);
+      const data = await CloudBackupService.startRestore(req.body.objectKey, req.body.confirmation);
       return res.status(202).json({ success: true, message: "R2 restore started", data });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  static async verifyBackup(req: Request, res: Response, next: NextFunction) {
+    try {
+      MaintenanceService.assertAuthorized(req.user);
+      const data = await CloudBackupService.startVerification(req.body.objectKey);
+      return res.status(202).json({ success: true, message: "Isolated restore verification started", data });
     } catch (error) {
       return next(error);
     }

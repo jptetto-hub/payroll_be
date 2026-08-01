@@ -1,4 +1,4 @@
-import express from "express";
+import express, { type Request } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
@@ -10,7 +10,7 @@ import { requestTimingMiddleware } from "./middlewares/requestTiming.middleware"
 import { responseSizeMiddleware } from "./middlewares/responseSize.middleware";
 import { generalRateLimiter } from "./middlewares/rateLimit.middleware";
 import { requestIdMiddleware } from "./middlewares/requestId.middleware";
-import { prisma } from "./config/prisma";
+import { controlPool } from "./config/control-db";
 import { redis } from "./config/redis";
 import authRoutes from "./modules/auth/auth.routes";
 import userRoutes from "./modules/users/user.routes";
@@ -32,17 +32,38 @@ import settingsRoutes from "./modules/settings/settings.routes";
 import dashboardRoutes from "./modules/dashboard/dashboard.routes";
 import maintenanceRoutes from "./modules/maintenance/maintenance.routes";
 import healthRoutes from "./modules/health/health.routes";
+import platformControlRoutes from "./modules/platform/platform-control.routes";
+import workforceRoutes from "./modules/workforce/workforce.routes";
+import complianceRoutes from "./modules/compliance/compliance.routes";
+import platformIntegrationRoutes from "./modules/platform/platform-integration.routes";
+import enterpriseRoutes from "./modules/enterprise/enterprise.routes";
 import { authMiddleware } from "./middlewares/auth.middleware";
 import { requireFeaturePermission } from "./middlewares/feature-permission.middleware";
 
 const app = express();
+const isProduction = process.env.NODE_ENV === "production";
+const trustProxyHops = Number(
+  process.env.TRUST_PROXY_HOPS || (isProduction ? 1 : 0),
+);
+app.set("trust proxy", trustProxyHops);
 
-app.set("trust proxy", true);
-
-const allowedOrigins = process.env.CORS_ORIGIN
+const configuredOrigins = process.env.CORS_ORIGIN
   ? process.env.CORS_ORIGIN.split(",").map((origin) => origin.trim())
   : [];
-const isProduction = process.env.NODE_ENV === "production";
+// The vendor Admin Portal is served locally on 5174. Keep these development
+// origins available even when CORS_ORIGIN only lists the payroll frontend.
+// Production remains strictly allow-list based on CORS_ORIGIN.
+const allowedOrigins = new Set([
+  ...configuredOrigins,
+  ...(!isProduction
+    ? [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
+      ]
+    : []),
+]);
 
 app.use(
   cors({
@@ -52,12 +73,12 @@ app.use(
         return;
       }
 
-      if (allowedOrigins.includes(origin)) {
+      if (allowedOrigins.has(origin)) {
         callback(null, true);
         return;
       }
 
-      if (!isProduction && allowedOrigins.length === 0) {
+      if (!isProduction && allowedOrigins.size === 0) {
         callback(null, true);
         return;
       }
@@ -75,7 +96,14 @@ app.use(
 if (!isProduction) {
   app.use(morgan("dev"));
 }
-app.use(express.json({ limit: "1mb" }));
+app.use(
+  express.json({
+    limit: "1mb",
+    verify(req, _res, buffer) {
+      (req as Request).rawBody = Buffer.from(buffer);
+    },
+  }),
+);
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(
   compression({
@@ -106,7 +134,7 @@ app.get("/api/health", (_req, res) => {
 
 app.get("/api/health/db", async (_req, res, next) => {
   try {
-    await prisma.$queryRaw`SELECT 1`;
+    await controlPool.query("SELECT 1");
 
     res.json({
       success: true,
@@ -138,6 +166,10 @@ app.use("/api/health", healthRoutes);
 
 app.use("/api/auth", authRoutes);
 
+app.use("/api/platform-control", platformControlRoutes);
+
+app.use("/api/integrations", platformIntegrationRoutes);
+
 app.use("/api/users", userRoutes);
 
 app.use("/api/roles", roleRoutes);
@@ -145,6 +177,9 @@ app.use("/api/roles", roleRoutes);
 app.use("/api/employees", employeeRoutes);
 
 app.use("/api/organization", organizationRoutes);
+app.use("/api/workforce", workforceRoutes);
+app.use("/api/compliance", complianceRoutes);
+app.use("/api/enterprise", enterpriseRoutes);
 
 app.use(
   "/api/salary-history",

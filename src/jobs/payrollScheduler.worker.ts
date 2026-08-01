@@ -4,10 +4,11 @@ import { PayrollSchedulerProcessor } from "./payrollScheduler.processor";
 import { SinglePayrollGenerationProcessor } from "./singlePayrollGeneration.processor";
 import { logger } from "../config/logger";
 import { Sentry } from "../config/sentry";
+import { runJobWithTenant } from "./job-tenant";
 
 export const payrollSchedulerWorker = new Worker(
   "payroll-scheduler",
-  async (job) => {
+  async (job) => runJobWithTenant(job.data.tenantSlug, async () => {
     if (job.name === "manual-payroll-run") {
       return PayrollSchedulerProcessor.process(
         job.data.runId,
@@ -22,7 +23,7 @@ export const payrollSchedulerWorker = new Worker(
     }
 
     throw new Error(`Unknown payroll scheduler job: ${job.name}`);
-  },
+  }),
   {
     connection: redisConnection,
     concurrency: Number(process.env.PAYROLL_WORKER_CONCURRENCY || 1),

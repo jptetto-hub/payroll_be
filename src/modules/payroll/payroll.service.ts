@@ -1,5 +1,6 @@
 import {
   AuditAction,
+  AccessScopeType,
   AdvanceSettlementStatus,
   CarryForwardStatus,
   PayrollStatus,
@@ -13,6 +14,7 @@ import { SalaryCalculationService } from "../salary-calculation/salary-calculati
 import type { LateDeductionAllocationInput } from "../salary-calculation/salary-calculation.service";
 import { PayslipService } from "../payslips/payslip.service";
 import { payslipQueue } from "../../jobs/payslip.queue";
+import { requireTenantSlugForJob } from "../../jobs/job-tenant";
 import { LedgerService } from "../ledger/ledger.service";
 import { AuditLogService } from "../audit-logs/audit-log.service";
 import { prisma } from "../../config/prisma";
@@ -29,6 +31,10 @@ import { AppError } from "../../shared/utils/app-error";
 import { PerformanceTimer } from "../../utils/performanceTimer";
 import { buildActivePayrollKey } from "../../utils/payrollKey";
 import { CacheService } from "../../utils/cache";
+import { SettingsService } from "../settings/settings.service";
+import {
+  isSelfServiceRole,
+} from "../../shared/security/role-policy";
 
 const parseDateOnly = (value: string) => {
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -62,14 +68,18 @@ const resolveMultiEmployeePayrollScope = ({
   authUser,
   employeeIds,
 }: {
-  authUser: { id: string; role: Role };
+  authUser: {
+    id: string;
+    role: Role;
+    accessScopes?: Array<{ scopeType: AccessScopeType; scopeId: string }>;
+  };
   employeeIds: string[];
 }) => {
   if (!employeeIds.length) {
     return resolveEmployeeScope({ authUser, employeeId: undefined });
   }
 
-  if (authUser.role === Role.USER) {
+  if (isSelfServiceRole(authUser.role)) {
     const ownSelected = employeeIds.includes(authUser.id);
 
     if (!ownSelected) {
@@ -82,18 +92,10 @@ const resolveMultiEmployeePayrollScope = ({
     };
   }
 
-  if (authUser.role === Role.ADMIN) {
-    return {
-      employeeWhere: {
-        id: { in: employeeIds },
-        role: Role.USER,
-      },
-    };
-  }
-
+  const baseScope = resolveEmployeeScope({ authUser });
   return {
     employeeWhere: {
-      id: { in: employeeIds },
+      AND: [baseScope.employeeWhere, { id: { in: employeeIds } }],
     },
   };
 };
@@ -120,18 +122,6 @@ const addDays = (date: Date, days: number) => {
   const copy = new Date(date);
   copy.setUTCDate(copy.getUTCDate() + days);
   return copy;
-};
-
-const ensureDateOnOrAfterJoining = (params: {
-  date: Date;
-  joiningDate: Date;
-  action: string;
-}) => {
-  if (formatDate(params.date) < formatDate(params.joiningDate)) {
-    throw new Error(
-      `${params.action} cannot be before employee joining date ${formatDate(params.joiningDate)}`,
-    );
-  }
 };
 
 const getMonthStart = (date: Date) => {
@@ -475,23 +465,51 @@ type AuditContext = {
 type PayrollAuthUser = {
   id: string;
   role: Role;
+  accessScopes?: Array<{ scopeType: AccessScopeType; scopeId: string }>;
 };
 
 const ensureEmployeeAccess = (targetRole: Role, currentRole: Role) => {
-  if (currentRole === Role.ADMIN && targetRole !== Role.USER) {
-    throw new Error("ADMIN can access payroll only for USER employees");
+  if (
+    !isSelfServiceRole(currentRole) &&
+    targetRole === Role.SUPER_ADMIN
+  ) {
+    throw new AppError("Vendor identities are not payroll employees", 403);
   }
 };
 
 const ensurePayrollWriteAccess = (
-  employee: { id: string; role: Role },
+  employee: {
+    id: string;
+    role: Role;
+    branchId?: string | null;
+    departmentId?: string | null;
+    locationId?: string | null;
+  },
   authUser: PayrollAuthUser,
 ) => {
-  if (authUser.role === Role.USER && employee.id !== authUser.id) {
+  if (isSelfServiceRole(authUser.role) && employee.id !== authUser.id) {
     throw new AppError("You can manage only your own payroll", 403);
   }
 
   ensureEmployeeAccess(employee.role, authUser.role);
+
+  const scopes = authUser.accessScopes ?? [];
+  if (
+    authUser.role !== Role.ADMIN &&
+    authUser.role !== Role.SUPER_ADMIN &&
+    scopes.length > 0 &&
+    !scopes.some((scope) => scope.scopeType === AccessScopeType.COMPANY)
+  ) {
+    const visible = scopes.some((scope) =>
+      (scope.scopeType === AccessScopeType.BRANCH && scope.scopeId === employee.branchId) ||
+      (scope.scopeType === AccessScopeType.DEPARTMENT && scope.scopeId === employee.departmentId) ||
+      (scope.scopeType === AccessScopeType.LOCATION && scope.scopeId === employee.locationId) ||
+      (scope.scopeType === AccessScopeType.SELF && employee.id === authUser.id),
+    );
+    if (!visible) {
+      throw new AppError("Employee is outside your assigned organization scope", 403);
+    }
+  }
 };
 
 const validatePayrollPeriod = async (
@@ -539,6 +557,9 @@ export class PayrollService {
     const timer = new PerformanceTimer("PayrollService.generate");
     timer.checkpoint("start");
 
+    await SettingsService.assertPayrollReady();
+    timer.checkpoint("company onboarding check");
+
     const employee = await PayrollRepository.findEmployee(data.employeeId);
     timer.checkpoint("employee fetch");
 
@@ -556,11 +577,6 @@ export class PayrollService {
     const periodEnd = parseDateOnly(data.periodEnd);
 
     await validatePayrollPeriod(employee.salaryType, periodStart, periodEnd);
-    ensureDateOnOrAfterJoining({
-      date: periodStart,
-      joiningDate: employee.joiningDate,
-      action: "Payroll period start",
-    });
     const activePayrollKey = buildActivePayrollKey({
       employeeId: employee.id,
       periodStart,
@@ -620,6 +636,10 @@ export class PayrollService {
             otTotalHours: preview.result.otTotalHours,
             otHourlyRate: preview.result.otHourlyRate,
             otEarnings: preview.result.otEarnings,
+            otherEarnings: preview.result.otherEarnings,
+            statutoryDeduction: preview.result.statutoryDeduction,
+            otherDeduction: preview.result.otherDeduction,
+            statutoryBreakdown: preview.complianceSummary,
             lateMinutes: preview.result.lateMinutes,
             lateDeduction: preview.result.lateDeduction,
             advanceDeduction: preview.result.advanceDeduction,
@@ -659,6 +679,38 @@ export class PayrollService {
             },
           },
         });
+        if (preview.complianceSummary.lines.length) {
+          await tx.payrollStatutoryLine.createMany({
+            data: preview.complianceSummary.lines.map((line: any) => ({
+              payrollId: payroll.id,
+              ...line,
+            })),
+          });
+        }
+        if (preview.complianceSummary.adjustmentIds.length) {
+          const lockedAdjustments = await tx.payAdjustment.updateMany({
+            where: {
+              id: { in: preview.complianceSummary.adjustmentIds },
+              payrollId: null,
+              status: "APPROVED",
+            },
+            data: { payrollId: payroll.id },
+          });
+          if (lockedAdjustments.count !== preview.complianceSummary.adjustmentIds.length) {
+            throw new AppError("Pay adjustments changed while generating payroll. Refresh the preview and generate again.", 409);
+          }
+        }
+        const leaveAllocations = preview.attendanceSummary.leaveAllocations ?? [];
+        if (leaveAllocations.length) {
+          await tx.leavePayrollAllocation.createMany({
+            data: leaveAllocations.map((allocation: any) => ({
+              payrollId: payroll.id,
+              leaveRequestId: allocation.leaveRequestId,
+              paidDays: allocation.paidDays,
+              lopDays: allocation.lopDays,
+            })),
+          });
+        }
         const attendanceLockStart = getAttendanceLockStart({
           salaryType: employee.salaryType,
           periodStart: payroll.periodStart,
@@ -837,6 +889,7 @@ export class PayrollService {
         "generate-payslip",
         {
           payrollId: payroll.id,
+          tenantSlug: requireTenantSlugForJob(),
         },
         {
           attempts: 3,
@@ -1006,9 +1059,10 @@ export class PayrollService {
       throw new Error("Payroll not found");
     }
 
-    if (authUser.role === Role.USER && payroll.employeeId !== authUser.id) {
+    if (isSelfServiceRole(authUser.role) && payroll.employeeId !== authUser.id) {
       throw new AppError("You can access only your own payroll data", 403);
     }
+    ensurePayrollWriteAccess(payroll.employee, authUser);
 
     if (payroll.employee) {
       ensureEmployeeAccess(payroll.employee.role, authUser.role);
@@ -1024,7 +1078,7 @@ export class PayrollService {
     authUser: { id: string; role: Role },
     query: any,
   ) {
-    if (authUser.role === Role.USER && employeeId !== authUser.id) {
+    if (isSelfServiceRole(authUser.role) && employeeId !== authUser.id) {
       throw new AppError("You can access only your own payroll data", 403);
     }
 
@@ -1084,8 +1138,11 @@ export class PayrollService {
     currentAppUserId?: string,
     ipAddress?: string,
   ) {
-    if (authUser.role !== Role.SUPER_ADMIN) {
-      throw new AppError("Only SUPER_ADMIN can cancel payroll", 400);
+    if (
+      authUser.role !== Role.SUPER_ADMIN &&
+      authUser.role !== Role.ADMIN
+    ) {
+      throw new AppError("Only tenant administrators can cancel payroll", 403);
     }
 
     if (!reason || reason.trim().length < 5) {
@@ -1245,6 +1302,14 @@ export class PayrollService {
         },
       });
 
+      const unlockedPayAdjustments = await tx.payAdjustment.updateMany({
+        where: { payrollId: payroll.id },
+        data: { payrollId: null },
+      });
+      await tx.leavePayrollAllocation.deleteMany({
+        where: { payrollId: payroll.id },
+      });
+
       const cancelledCarryForwards = await tx.payrollCarryForward.updateMany({
         where: {
           sourcePayrollId: payroll.id,
@@ -1272,6 +1337,7 @@ export class PayrollService {
         cancelledPayroll,
         unlockedAttendance,
         unlockedAdvances,
+        unlockedPayAdjustments,
         cancelledCarryForwards,
         reversedAdvances,
         advancesToReverse,
@@ -1293,6 +1359,7 @@ export class PayrollService {
           unlocked: {
             attendanceCount: result.unlockedAttendance.count,
             advanceCount: result.unlockedAdvances.count,
+            payAdjustmentCount: result.unlockedPayAdjustments.count,
             carryForwardCount: result.cancelledCarryForwards.count,
           },
         },
@@ -1341,8 +1408,11 @@ export class PayrollService {
     currentUserId: string,
     currentAppUserId?: string,
   ) {
-    if (authUser.role !== Role.SUPER_ADMIN) {
-      throw new Error("Only SUPER_ADMIN can recalculate payroll");
+    if (
+      authUser.role !== Role.SUPER_ADMIN &&
+      authUser.role !== Role.ADMIN
+    ) {
+      throw new AppError("Only tenant administrators can recalculate payroll", 403);
     }
 
     if (!reason || reason.trim().length < 5) {
@@ -1400,7 +1470,11 @@ export class PayrollService {
     }
 
     const revisedTotalDeduction = roundMoney(
-      appliedAdvanceDeduction + appliedCarryForward,
+      appliedAdvanceDeduction +
+        appliedCarryForward +
+        Number(preview.result.lateDeductionFromSalary ?? 0) +
+        Number(preview.result.statutoryDeduction ?? 0) +
+        Number(preview.result.otherDeduction ?? 0),
     );
     const revisedRawFinalSalary = roundMoney(
       Number(preview.result.grossSalary) - revisedTotalDeduction,
@@ -1469,6 +1543,10 @@ export class PayrollService {
           otTotalHours: preview.result.otTotalHours,
           otHourlyRate: preview.result.otHourlyRate,
           otEarnings: preview.result.otEarnings,
+          otherEarnings: preview.result.otherEarnings,
+          statutoryDeduction: preview.result.statutoryDeduction,
+          otherDeduction: preview.result.otherDeduction,
+          statutoryBreakdown: preview.complianceSummary,
           lateMinutes: preview.result.lateMinutes,
           lateDeduction: preview.result.lateDeduction,
           advanceDeduction: preview.result.advanceDeduction,
@@ -1506,6 +1584,27 @@ export class PayrollService {
           overtimeBreakdown: preview.overtimeSummary,
         },
         applyState: async (tx, { newPayroll }) => {
+          await tx.payrollStatutoryLine.deleteMany({ where: { payrollId: newPayroll.id } });
+          if (preview.complianceSummary.lines.length) {
+            await tx.payrollStatutoryLine.createMany({ data: preview.complianceSummary.lines.map((line: any) => ({ payrollId: newPayroll.id, ...line })) });
+          }
+          if (preview.complianceSummary.adjustmentIds.length) {
+            await tx.payAdjustment.updateMany({ where: { id: { in: preview.complianceSummary.adjustmentIds }, payrollId: oldPayroll.id }, data: { payrollId: newPayroll.id } });
+          }
+          await tx.leavePayrollAllocation.deleteMany({
+            where: { payrollId: oldPayroll.id },
+          });
+          const leaveAllocations = preview.attendanceSummary.leaveAllocations ?? [];
+          if (leaveAllocations.length) {
+            await tx.leavePayrollAllocation.createMany({
+              data: leaveAllocations.map((allocation: any) => ({
+                payrollId: newPayroll.id,
+                leaveRequestId: allocation.leaveRequestId,
+                paidDays: allocation.paidDays,
+                lopDays: allocation.lopDays,
+              })),
+            });
+          }
           await tx.attendance.updateMany({
             where: {
               employeeId: oldPayroll.employeeId,
@@ -1773,8 +1872,11 @@ export class PayrollService {
     reason: string,
     currentAppUserId?: string,
   ) {
-    if (authUser.role !== Role.SUPER_ADMIN) {
-      throw new AppError("Only SUPER_ADMIN can reverse payroll", 403);
+    if (
+      authUser.role !== Role.SUPER_ADMIN &&
+      authUser.role !== Role.ADMIN
+    ) {
+      throw new AppError("Only tenant administrators can reverse payroll", 403);
     }
 
     if (!reason || reason.trim().length < 5) {

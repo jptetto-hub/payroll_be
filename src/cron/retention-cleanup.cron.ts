@@ -1,6 +1,7 @@
 import { logger } from "../config/logger";
 import { getConfiguredTimezone } from "../config/timezone";
 import { MaintenanceService } from "../modules/maintenance/maintenance.service";
+import { assertCurrentTenantActive } from "../jobs/job-tenant";
 
 const RETENTION_CLEANUP_CRON_EXPRESSION =
   process.env.RETENTION_CLEANUP_CRON_EXPRESSION || "30 2 28-31 * *";
@@ -37,6 +38,8 @@ export const startRetentionCleanupCron = async () => {
         if (!isMonthEnd(new Date(), timezone)) {
           return;
         }
+
+        await assertCurrentTenantActive();
 
         const result = await MaintenanceService.runCleanup();
 
